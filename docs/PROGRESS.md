@@ -110,3 +110,6 @@ Live slice verified in browser: a real model (`openrouter/free` via OpenRouter) 
 - 77 backend tests pass. **Anthropic path still unverified live** (no ANTHROPIC_API_KEY). Dropdown labels it. TODO when a key exists: add server-side `fallbacks` for Sonnet/Opus 5.5 per the skill (needs beta endpoint); Haiku 5.5 has none.
 - Should-fix still open: pin a specific `:free` OpenRouter model (router hops between models, hurts eval reproducibility); refuse or warn when a free model gets tools on servers holding real data (before phase 6); dead MCP connection status; `npx` via `shutil.which`; pin MCP package versions; header/Connections-link overlap with hero canvas.
 - NEXT: phase 4 (orchestration, task graphs, approvals, budgets). Design with the architect agent first.
+
+## Phase 4 design (architect agent, 2026-12-01)
+Saved as `docs/PHASE4-DESIGN.md`: parent/child runs, parking via rebuild(), approval gates with at-most-once execution for gated tools, escrow budgets, roster-based delegation (no privilege escalation), planner with replan, audit query, slices S0 to S10. Build order starts with S0 prerequisites (store guards, supervisor extraction, call-id keying by (turn_id, call_id), tool meta). Documentation files (README, ARCHITECTURE, TECH-STACK, SPEC) written earlier; update ARCHITECTURE and SPEC as slices land.
