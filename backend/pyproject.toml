@@ -15,6 +15,7 @@ dependencies = [
   "mcp>=2.3.0",
   "cryptography>=50.0.2",
   "openai>=3.61.0",
+  "python-dotenv>=1.2.4",
 ]
 
 [dependency-groups]
