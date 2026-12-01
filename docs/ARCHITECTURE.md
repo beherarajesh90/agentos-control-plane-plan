@@ -56,7 +56,8 @@ flowchart LR
 | MCP manager | `mcp/manager.py` | Connects MCP servers through the official SDK, registers their tools as `server__tool`, one owner task per connection |
 | Vault and configs | `mcp/vault.py` | Fernet-encrypted secrets; persisted MCP server definitions; `${secret:NAME}` resolution at connect time |
 | Platform MCP server | `mcp/server.py` | Exposes `start_run`, `list_runs`, `get_run` to other MCP clients |
-| Governance | `governance/` | Prompt-injection scanning and wrapping (approvals and policy are phase 4) |
+| Governance | `governance/` | Prompt-injection scanning and wrapping; approval policy (`classify`), decision guards, pending-approval queries |
+| Run supervisor | `orchestrator/supervisor.py` | One task per run, no lost wake-ups, resume after restart, clean shutdown |
 | API | `api/app.py` | Public, admin and MCP endpoints; admission control; tenancy checks; SSE |
 | Dashboard | `frontend/` | Run list, agent graph, timeline, Connections page |
 
@@ -64,7 +65,7 @@ flowchart LR
 
 Every event carries: `event_id`, `tenant_id`, `user_id`, `run_id`, `agent_id`, `parent_id` (the causing event), `seq` (gapless per run), `ts`, `type`, `payload`.
 
-Event types: `RunStarted`, `StepStarted`, `LLMCalled`, `ToolCalled`, `ToolResult`, `MessageSent`, `TaskAssigned`, `ApprovalRequested`, `ApprovalGranted`, `ApprovalRejected`, `BudgetExceeded`, `LoopDetected`, `RunCompleted`, `RunFailed`. `MessageSent`, `TaskAssigned` and the three `Approval*` events are defined but not emitted yet; they arrive with phase 4.
+Event types: `RunStarted`, `StepStarted`, `LLMCalled`, `ToolCalled`, `ToolResult`, `MessageSent`, `TaskAssigned`, `ApprovalRequested`, `ApprovalGranted`, `ApprovalRejected`, `BudgetExceeded`, `LoopDetected`, `RunCompleted`, `RunFailed`. Also defined: `RunCancelled` (terminal), `PlanCreated`, `TaskCompleted`. `ApprovalRequested`, `ApprovalGranted` and `ApprovalRejected` are emitted today; `MessageSent`, `TaskAssigned`, `PlanCreated`, `TaskCompleted` and `RunCancelled` arrive with later phase 4 slices. Terminal events carry `total_cost_usd` and `total_tokens`.
 
 Key payload rules:
 
@@ -113,6 +114,12 @@ sequenceDiagram
 
 Failure paths that end a run with `RunFailed`: step, token or cost budget exceeded; identical tool call repeated `loop_threshold` times; provider error; model refusal; output truncated at `max_tokens`; a model with no pricing entry on a private run.
 
+## 4a. Approval gates (parking)
+
+Admin runs carry a `policy`. For each tool call the runner classifies it: an explicit `deny` rule wins, then `require`, then `allow`; with no matching rule a tool annotated read-only by its MCP server runs freely and anything else needs approval (fail closed). Explicit rules always beat server hints.
+
+A gated call emits `ApprovalRequested` (its event id is the approval id) and the run **parks**: the runner returns, the supervisor drops the task, and nothing is held in memory. A decision is an event (`ApprovalGranted` or `ApprovalRejected`) appended with a precondition ("no decision yet", and a grant must not be late) inside the store's per-run lock, so concurrent decisions record exactly one event. Recording a decision wakes the run; `rebuild()` folds the log and continues. Granted calls write `ToolCalled{approval_id}` immediately before executing, which gives at-most-once execution for gated tools: if the process dies mid-call, the next pass reports an "outcome unknown" error instead of running the tool again. Rejections, denials and unknown outcomes are shown to the model as plain platform text, not wrapped as untrusted tool output. Approvals expire (default 24 hours): a sweeper appends a system rejection and wakes the run. A repeated rejected or denied call counts toward loop detection. At most 10 approvals can wait per assistant turn.
+
 ## 5. Tenancy and access
 
 | Tenant | Who | Provider and tools | Visibility |
@@ -151,4 +158,4 @@ SQLite for development and tests, Postgres (with the pgvector image) for product
 - Runs execute inside the API process. When workers split out, event fan-out will use Postgres `LISTEN/NOTIFY`; until leases exist, run only one instance (startup resumes unfinished runs).
 - Connection health for MCP servers is not tracked yet (a dead server keeps its tools registered).
 - Anthropic path is implemented to the current API but not yet verified against the live service.
-- Phase 4 adds approval gates with durable pause and resume, multi-agent task graphs, budget roll-up, and an audit view. See [SPEC.md](SPEC.md) for the roadmap.
+- Approval gates are implemented (slices S0 to S2). Multi-agent task graphs, budget roll-up, cancellation and the audit view follow; see [PHASE4-DESIGN.md](PHASE4-DESIGN.md) and [SPEC.md](SPEC.md).

@@ -22,7 +22,7 @@ Non-goals for v1: full computer-use agents, a hosted multi-user SaaS, replacing 
 | FR-7 | Flag and wrap untrusted tool output | Done |
 | FR-8 | Expose the platform as an MCP server | Done |
 | FR-9 | Support Claude and OpenAI-compatible providers | Done (Claude not yet live-verified) |
-| FR-10 | Approval gates: pause a run on a risky tool call and resume after approve, reject or edit | Phase 4 |
+| FR-10 | Approval gates: pause a run on a risky tool call and resume after approve, reject or edit | Done (API); inbox UI pending (S5) |
 | FR-11 | Multi-agent runs: planner, task graph, delegation, shared budgets | Phase 4 |
 | FR-12 | Audit view of who did what and why | Phase 4 |
 | FR-13 | Knowledge base (RAG) and agent memory | Phase 5 |
@@ -67,6 +67,7 @@ Base URL in development: `http://localhost:8000`. Admin routes need `Authorizati
 | `GET /admin/runs` | List private runs |
 | `GET /admin/runs/{id}/events` | Events of a private run |
 | `GET /admin/runs/{id}/stream` | SSE stream of a private run |
+| `POST /admin/approvals/{approval_id}/decision` `{decision: approve or reject, arguments?, reason?}` | Decide a pending approval. 200 (also for an identical repeat), 404 unknown or foreign, 409 conflicting decision, run ended or tool unavailable for edits, 410 expired, 422 edited arguments fail the tool's schema |
 
 ### Platform MCP server
 
@@ -84,6 +85,7 @@ Mounted at `/mcp` (streamable HTTP, admin token). Tools: `start_run(goal)`, `lis
 | `max_total_tokens` | 1,000 to 200,000 (default 100,000) |
 | `max_cost_usd` | above 0, up to 1.0 (default 0.25) |
 | `max_tokens` | 64 to 16,000 (default 4,096); includes thinking tokens on Claude |
+| `policy` | `{rules: [{match, action allow/require/deny, ttl_s?}], trust_read_only_hints (default true), approval_ttl_s (default 86400)}`; default is fail-closed |
 | `effort` | optional `low`, `medium`, `high` (Claude only) |
 
 Error semantics: 401 bad token, 403 admin disabled, 404 unknown or foreign run, 422 invalid spec, 429 rate or concurrency limit, 502 MCP server could not connect, 503 provider key missing.
@@ -101,7 +103,11 @@ Error semantics: 401 bad token, 403 admin disabled, 404 unknown or foreign run, 
 | `LoopDetected` | Repeated identical call | `reason` |
 | `RunCompleted` | Final answer | `text` |
 | `RunFailed` | Any terminal failure | `reason` |
-| `MessageSent`, `TaskAssigned`, `ApprovalRequested`, `ApprovalGranted`, `ApprovalRejected` | Reserved for phase 4 | |
+| `ApprovalRequested` | A gated call is parked | `tool_call_id`, `turn_id`, `call`, `policy{action, rule, source}`, `expires_at`, `context.recent_flags` |
+| `ApprovalGranted` | A reviewer approves | `approval_id`, `decided_by`, `original_arguments`, `arguments` |
+| `ApprovalRejected` | A reviewer or the expiry sweeper rejects | `approval_id`, `decided_by` (admin or system), `reason` |
+| `RunCancelled` | Reserved (S3): terminal | |
+| `MessageSent`, `TaskAssigned`, `PlanCreated`, `TaskCompleted` | Reserved for delegation and planning (S6 to S8) | |
 
 ## 6. Configuration
 
@@ -126,7 +132,7 @@ Error semantics: 401 bad token, 403 admin disabled, 404 unknown or foreign run, 
 | 1 | Event store, provider layer, runner, tests | Done |
 | 2 | API, SSE, dashboard v1 (cloud deploy deferred) | Done |
 | 3 | MCP client and server, vault, tenancy, injection defense, Connections page, live verification | Done |
-| 4 | Approvals, multi-agent orchestration, budgets roll-up, audit view | Design in progress |
+| 4 | Approvals, multi-agent orchestration, budgets roll-up, audit view | In progress: S0 to S2 done (approvals end to end in the API); S3 onward next. Design in PHASE4-DESIGN.md |
 | 5 | RAG (hybrid search, reranking, GraphRAG), memory | Planned |
 | 6 | Agent packs and browser agent | Planned |
 | 7 | Plain-English agent builder | Planned |

@@ -13,6 +13,10 @@ const META: Partial<Record<EventType, { icon: LucideIcon; tone: string }>> = {
   ToolResult: { icon: Wrench, tone: "text-cyan-500" },
   RunCompleted: { icon: CheckCircle2, tone: "text-emerald-400" },
   RunFailed: { icon: XCircle, tone: "text-rose-400" },
+  ApprovalRequested: { icon: AlertTriangle, tone: "text-amber-300" },
+  ApprovalGranted: { icon: CheckCircle2, tone: "text-emerald-300" },
+  ApprovalRejected: { icon: XCircle, tone: "text-rose-300" },
+  RunCancelled: { icon: XCircle, tone: "text-zinc-400" },
   BudgetExceeded: { icon: AlertTriangle, tone: "text-amber-400" },
   LoopDetected: { icon: AlertTriangle, tone: "text-amber-400" },
 };
@@ -35,6 +39,12 @@ function summary(e: AgentEvent): string {
       return `${p.call.name}(${JSON.stringify(p.call.arguments)})`;
     case "ToolResult":
       return `${p.is_error ? "error: " : ""}${p.content}`;
+    case "ApprovalRequested":
+      return `awaiting approval: ${p.call.name}(${JSON.stringify(p.call.arguments)})`;
+    case "ApprovalGranted":
+      return `approved by ${p.decided_by}`;
+    case "ApprovalRejected":
+      return `rejected by ${p.decided_by}: ${p.reason ?? ""}`;
     case "RunCompleted":
       return p.text;
     default:

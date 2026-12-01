@@ -16,6 +16,7 @@ dependencies = [
   "cryptography>=50.0.2",
   "openai>=3.61.0",
   "python-dotenv>=1.2.4",
+  "jsonschema>=4.26.0",
 ]
 
 [dependency-groups]

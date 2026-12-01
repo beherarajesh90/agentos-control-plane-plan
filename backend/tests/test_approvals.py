@@ -265,3 +265,34 @@ async def test_rebuild_equals_live_state_through_a_gated_run(store):
     rebuilt = rebuild(await store.read("r"))
     assert rebuilt.messages == live.messages
     assert rebuilt.total_tokens == live.total_tokens and rebuilt.finished
+
+
+async def test_pending_approval_cap_and_plain_system_text(store):
+    w = World()
+    many = [call(f"c{i}", "send", n=i) for i in range(12)]
+    provider = ScriptedProvider([llm(many)])
+    state = await AgentRunner(store, provider, w.reg).run("r", "go", cfg())
+    assert state.parked
+    assert len(await approvals(store, "r")) == 10  # cap per turn
+    over = [e for e in await store.read("r") if e.type is E.TOOL_RESULT]
+    assert len(over) == 2 and all("too many tool calls" in e.payload["content"] for e in over)
+
+
+async def test_denied_calls_count_toward_loop_detection(store):
+    w = World()
+    deny = Policy(rules=[ApprovalRule(match="send", action="deny")])
+    provider = ScriptedProvider([llm([call(f"c{i}", "send", to="a")]) for i in range(1, 6)])
+    state = await AgentRunner(store, provider, w.reg).run("r", "go", cfg(deny, loop_threshold=3))
+    assert state.failed and E.LOOP_DETECTED in await types(store, "r")
+    assert w.sent == []
+    # denial text is platform text, not wrapped as untrusted tool output
+    first = provider.requests[1].messages[-1].tool_results[0].content
+    assert "denied by policy" in first and "<untrusted_tool_output" not in first
+
+
+async def test_rebuild_equals_live_after_denials_and_rejections(store):
+    w = World()
+    deny = Policy(rules=[ApprovalRule(match="peek", action="deny")])
+    provider = ScriptedProvider([llm([call("c1", "peek", n=1)]), llm(text="done")])
+    live = await AgentRunner(store, provider, w.reg).run("r", "go", cfg(deny))
+    assert rebuild(await store.read("r")).messages == live.messages

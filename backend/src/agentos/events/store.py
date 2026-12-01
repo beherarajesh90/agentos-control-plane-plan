@@ -154,6 +154,13 @@ class EventStore:
             queue.put_nowait(event)
         return event
 
+    async def get_event(self, event_id: str) -> Event | None:
+        async with self._session() as session:
+            row = (
+                await session.scalars(select(EventRow).where(EventRow.event_id == event_id))
+            ).first()
+            return row.to_event() if row else None
+
     async def last_event(self, run_id: str) -> Event | None:
         async with self._session() as session:
             row = (

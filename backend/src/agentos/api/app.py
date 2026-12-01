@@ -13,9 +13,13 @@ import os
 import secrets
 import time
 import uuid
+from collections.abc import Callable
+from datetime import UTC, datetime
+from typing import Literal
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 
+import jsonschema
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
@@ -23,12 +27,18 @@ from mcp.server.transport_security import TransportSecuritySettings
 from starlette.responses import PlainTextResponse, StreamingResponse
 
 from agentos.demo import DEMO_AGENT, DemoProvider, demo_tools
-from agentos.events.schema import TERMINAL_EVENTS
-from agentos.events.store import EventStore
+from agentos.events.schema import TERMINAL_EVENTS, EventType
+from agentos.events.store import Conflict, EventStore, RunClosed
 from agentos.mcp.manager import McpManager
 from agentos.mcp.server import build_platform_server
 from agentos.mcp.vault import McpServerConfigs, McpServerRow, Vault, build_target
-from agentos.governance.approvals import Policy
+from agentos.governance.approvals import (
+    AlreadyDecided,
+    Expired,
+    Policy,
+    decision_guard,
+    pending_approvals,
+)
 from agentos.llm.openai_compat import OpenAICompatProvider
 from agentos.llm.pricing import PRICING
 from agentos.llm.providers import AnthropicProvider
@@ -105,11 +115,23 @@ class AdminRun(BaseModel):
     agent: AgentSpec
 
 
+class DecisionIn(BaseModel):
+    decision: Literal["approve", "reject"]
+    arguments: dict | None = None  # approve only: edited arguments (schema-validated)
+    reason: str | None = Field(default=None, max_length=500)
+
+
 class SecretIn(BaseModel):
     value: str = Field(min_length=1, max_length=8192)
 
 
-def create_app(store: EventStore | None = None) -> FastAPI:
+SWEEP_SECONDS = 30  # how often pending approvals are checked for expiry
+
+
+def create_app(
+    store: EventStore | None = None, clock: Callable[[], datetime] | None = None
+) -> FastAPI:
+    now: Callable[[], datetime] = clock or (lambda: datetime.now(UTC))
     store = store or EventStore(os.environ.get("DATABASE_URL", "sqlite+aiosqlite:///agentos.db"))
     starts: dict[str, deque[float]] = defaultdict(deque)
     registry = ToolRegistry()  # admin-connected MCP tools; demo runs can never reach them
@@ -139,7 +161,9 @@ def create_app(store: EventStore | None = None) -> FastAPI:
     def runner_for(tenant: str, model: str | None = None) -> AgentRunner:
         if tenant == DEMO_TENANT:
             # Public runs: scripted provider and demo tools only. Never the admin registry.
-            return AgentRunner(store, DemoProvider(), demo_tools(), tenant_id=DEMO_TENANT)
+            return AgentRunner(
+                store, DemoProvider(), demo_tools(), tenant_id=DEMO_TENANT, clock=now
+            )
         if tenant == PRIVATE_TENANT:
             return AgentRunner(
                 store,
@@ -148,11 +172,43 @@ def create_app(store: EventStore | None = None) -> FastAPI:
                 PRICING,
                 tenant_id=PRIVATE_TENANT,
                 strict_pricing=True,  # cost budgets must never be a silent no-op
+                clock=now,
             )
         raise ValueError(f"unknown tenant: {tenant}")
 
     sup = RunSupervisor(store, runner_for)
     tenant_of = sup.tenant_of
+
+    async def expire_pending() -> int:
+        """Reject approvals past their deadline (as events) and wake the runs they block."""
+        expired = 0
+        for req in await pending_approvals(store, PRIVATE_TENANT):
+            if datetime.fromisoformat(req.payload["expires_at"]) > now():
+                continue
+            try:
+                await store.append(
+                    req.run_id,
+                    EventType.APPROVAL_REJECTED,
+                    {"approval_id": req.event_id, "decided_by": "system", "reason": "expired"},
+                    tenant_id=PRIVATE_TENANT,
+                    agent_id=req.agent_id,
+                    precondition=decision_guard(
+                        req.event_id, grant=False, expires_at=now(), clock=now
+                    ),
+                )
+            except (Conflict, RunClosed):
+                continue  # decided or closed in the meantime
+            sup.ensure_running(req.run_id, PRIVATE_TENANT)
+            expired += 1
+        return expired
+
+    async def sweeper() -> None:
+        while True:
+            await asyncio.sleep(SWEEP_SECONDS)
+            try:
+                await expire_pending()
+            except Exception:  # a failed sweep must never take the API down
+                pass
 
     def launch(
         run_id: str,
@@ -229,16 +285,22 @@ def create_app(store: EventStore | None = None) -> FastAPI:
                     await mcp.add_server(row.name, await build_target(row, get_vault()))
                 except Exception:  # one bad server must not stop the API
                     pass
+        sweep_task = asyncio.create_task(sweeper())
         # Resume runs interrupted by a restart. Single-instance only until leases exist.
         await sup.resume_unfinished(
             {DEMO_TENANT} | ({PRIVATE_TENANT} if os.environ.get("ADMIN_TOKEN") else set())
         )
+        await expire_pending()  # deadlines that passed while the API was down
         yield
+        sweep_task.cancel()
+        await asyncio.gather(sweep_task, return_exceptions=True)
         await sup.shutdown()
         await mcp.aclose()
         await store.close()
 
     app = FastAPI(title="AgentOS", lifespan=lifespan)
+    app.state.supervisor = sup
+    app.state.expire_pending = expire_pending
     app.mount("/mcp", platform_app)  # AgentOS as an MCP server, admin token required
     app.add_middleware(
         CORSMiddleware,
@@ -318,6 +380,56 @@ def create_app(store: EventStore | None = None) -> FastAPI:
         run_id = uuid.uuid4().hex[:12]
         launch(run_id, PRIVATE_TENANT, body.goal, AgentConfig(**spec.model_dump()))
         return {"run_id": run_id}
+
+    @app.post("/admin/approvals/{approval_id}/decision", dependencies=[Depends(admin)])
+    async def decide_approval(approval_id: str, body: DecisionIn, request: Request) -> dict:
+        req = await store.get_event(approval_id)
+        # 404 (not 403) for anything that is not a private-tenant approval request.
+        if req is None or req.type is not EventType.APPROVAL_REQUESTED or req.tenant_id != PRIVATE_TENANT:
+            raise HTTPException(404, "approval not found")
+        grant = body.decision == "approve"
+        call = req.payload["call"]
+        arguments = body.arguments if (grant and body.arguments is not None) else call["arguments"]
+        if grant and body.arguments is not None:
+            tool = registry.get(call["name"])
+            if tool is None:
+                raise HTTPException(409, "tool is no longer available; edits cannot be validated")
+            try:
+                jsonschema.validate(body.arguments, tool.input_schema)
+            except jsonschema.ValidationError as exc:
+                raise HTTPException(422, f"edited arguments invalid: {exc.message}") from exc
+        payload = {
+            "approval_id": approval_id,
+            "decided_by": "admin",
+            "client": request.client.host if request.client else None,
+            "user_agent": (request.headers.get("user-agent") or "")[:200],
+        }
+        if grant:
+            payload |= {"original_arguments": call["arguments"], "arguments": arguments}
+        else:
+            payload["reason"] = body.reason or "rejected by reviewer"
+        expires = datetime.fromisoformat(req.payload["expires_at"])
+        try:
+            await store.append(
+                req.run_id,
+                EventType.APPROVAL_GRANTED if grant else EventType.APPROVAL_REJECTED,
+                payload,
+                tenant_id=PRIVATE_TENANT,
+                agent_id=req.agent_id,
+                precondition=decision_guard(approval_id, grant=grant, expires_at=expires, clock=now),
+            )
+        except RunClosed as exc:
+            raise HTTPException(409, "run already ended") from exc
+        except AlreadyDecided as done:
+            existing = "granted" if done.decision.type is EventType.APPROVAL_GRANTED else "rejected"
+            if existing == ("granted" if grant else "rejected"):
+                return {"approval_id": approval_id, "status": existing}  # idempotent repeat
+            raise HTTPException(409, f"already {existing}") from done
+        except Expired as exc:
+            await expire_pending()  # record the system rejection and wake the run
+            raise HTTPException(410, "approval expired") from exc
+        sup.ensure_running(req.run_id, PRIVATE_TENANT)
+        return {"approval_id": approval_id, "status": "granted" if grant else "rejected"}
 
     @app.get("/admin/runs", dependencies=[Depends(admin)])
     async def list_private_runs() -> list[dict]:

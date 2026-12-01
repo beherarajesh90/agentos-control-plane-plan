@@ -36,6 +36,7 @@ export function Dashboard() {
     retry: false,
   });
   const { events, live } = useRunStream(selected, admin);
+  const awaiting = live && events.at(-1)?.type === "ApprovalRequested";
 
   const onStarted = ({ run_id }: { run_id: string }) => {
     setSelected(run_id);
@@ -119,7 +120,11 @@ export function Dashboard() {
         <section className="flex min-h-0 flex-col">
           <div className="flex items-center justify-between px-4 py-3">
             <span className="text-xs font-medium uppercase tracking-wider text-zinc-500">Timeline</span>
-            {selected && <Badge variant={live ? "default" : "secondary"}>{live ? "live" : "finished"}</Badge>}
+            {selected && (
+              <Badge variant={awaiting || live ? "default" : "secondary"}>
+                {awaiting ? "awaiting approval" : live ? "live" : "finished"}
+              </Badge>
+            )}
           </div>
           <div className="min-h-0 flex-1">
             <EventTimeline events={events} />

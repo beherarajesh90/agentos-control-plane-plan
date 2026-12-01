@@ -64,6 +64,12 @@ class RunSupervisor:
         try:
             while True:
                 self._rerun.discard(run_id)
+                if model is None and config is None:
+                    # A wake-up (approval, expiry) carries no model: read it from RunStarted,
+                    # otherwise a Claude run would be sent to the wrong provider.
+                    first = await self.store.read(run_id)
+                    if first:
+                        model = (first[0].payload.get("agent") or {}).get("model")
                 try:
                     await self.runner_factory(tenant, model).run(run_id, goal, config)
                 except RunClosed:

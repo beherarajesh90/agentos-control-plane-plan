@@ -129,3 +129,13 @@ Saved as `docs/PHASE4-DESIGN.md`: parent/child runs, parking via rebuild(), appr
 - Runner: `_execute_pending` returns done/failed/parked. Pass 1 emits `ApprovalRequested` for every gated call (idempotent), pass 2 runs calls in model order and parks at the first pending approval. Grant runs with the (possibly edited) arguments and writes `ToolCalled{approval_id}` immediately before execution: gated tools run at most once (a crash mid-call yields an "outcome unknown" error result on resume). Reject returns an error result and the run continues; repeated re-requests of a rejected call trip loop detection (signature counted at ApprovalRejected). First decision wins. Reviewer edit note rendered outside the untrusted wrapper. `policy=None` (legacy logs, demo) means no gating.
 - Admin run specs now carry `policy` (default fail-closed). The `echo__*` admin-run tests use an explicit allow rule; the dashboard file-reader preset needs none because the real filesystem server annotates read tools read-only.
 - 104 tests pass (SQLite). Still TODO in S2: approval decision API (idempotency, 409/410), expiry sweeper, supervisor wake-up on decision, restart-while-parked end to end.
+
+## Phase 4 S2 (approval API, expiry, restart) DONE
+- `POST /admin/approvals/{approval_id}/decision`: 404 unknown/foreign tenant, 200 idempotent repeat, 409 conflicting decision / run ended / tool unavailable for edits, 410 expired (system rejection recorded and run woken), 422 edit fails the tool's JSON schema (`jsonschema` now an explicit dependency). Decision append uses a store precondition evaluated inside the per-run lock (no decision yet, grant not late, clock read at write time).
+- Injectable `clock` through `create_app` -> runner -> sweeper; expiry sweeper runs at startup and every 30 s; `app.state.expire_pending` for tests.
+- Supervisor reads the model from `RunStarted` when a wake-up carries none (approval/expiry wake-ups would otherwise route a Claude run to OpenRouter).
+- Runner: rejection/denial/unknown-outcome text rendered plainly (not wrapped as untrusted), denials count toward loop detection, 10 pending approvals per assistant turn.
+- Proven end to end: a parked run holds no task (`supervisor.active` empty); API restart while parked then approve runs the tool exactly once; 12 API tests + 3 runner tests added. 119 tests pass on SQLite and Postgres.
+- Dashboard: approval events render in the timeline; "awaiting approval" badge. Inbox UI is S5.
+- Docs updated: README, ARCHITECTURE (section 4a), SPEC.
+- NEXT: S3 cancel + cascade; S4 audit; S5 approvals inbox UI; then S6 delegation.

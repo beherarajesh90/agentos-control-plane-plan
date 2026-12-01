@@ -37,6 +37,9 @@ from agentos.governance.injection import scan, wrap
 from agentos.runtime.tools import ToolRegistry
 
 
+MAX_PENDING = 10  # approvals awaiting a human per assistant turn
+
+
 class AgentConfig(BaseModel):
     name: str
     instructions: str
@@ -92,7 +95,13 @@ def signature(call: ToolCall) -> str:
 
 
 def render_result(name: str, payload: dict[str, Any]) -> str:
-    """What the model sees: wrapped untrusted output, plus any reviewer note outside the wrapper."""
+    """What the model sees: wrapped untrusted output, plus any reviewer note outside the wrapper.
+
+    Platform and reviewer text (rejections, denials, unknown outcomes) is not tool output, so it
+    is rendered plainly and the model does not discount it as untrusted data.
+    """
+    if payload.get("plain"):
+        return payload["content"]
     text = wrap(name, payload["content"], payload.get("flags", []))
     note = payload.get("reviewer_note")
     return f"{text}\n[reviewer note: {note}]" if note else text
@@ -169,6 +178,8 @@ def rebuild(events: list[Event]) -> RunState:
                 is_error=e.payload.get("is_error", False),
             )
             state.flags_seen.extend(e.payload.get("flags", []))
+            if e.payload.get("count_signature"):
+                state.call_signatures.append(e.payload["count_signature"])
         if e.type in TERMINAL_EVENTS:
             state.finished = True
             state.failed = e.type is EventType.RUN_FAILED
@@ -272,7 +283,7 @@ class AgentRunner:
         parent_id: str | None,
         **extra: Any,
     ) -> None:
-        flags = scan(content) if not extra.get("rejected") else []  # untrusted output: flag + wrap
+        flags = [] if extra.get("plain") else scan(content)  # untrusted output: flag + wrap
         payload = {
             "tool_call_id": call.id,
             "name": call.name,
@@ -313,6 +324,13 @@ class AgentRunner:
                 if state.call_signatures.count(sig) + 1 >= cfg.loop_threshold:
                     await self._fail(run_id, state, f"loop detected: {sig}", EventType.LOOP_DETECTED)
                     return "failed"
+                if sum(1 for a in state.approvals.values() if a.status == "pending") >= MAX_PENDING:
+                    await self._emit_result(
+                        run_id, state, call,
+                        "too many tool calls are awaiting approval; wait for decisions first",
+                        True, state.last_llm_event_id, plain=True,
+                    )
+                    continue
                 await self._request_approval(run_id, state, call, decision, policy)
 
         # Pass 2: execute in model order; a pending approval stops the pass.
@@ -325,7 +343,7 @@ class AgentRunner:
                     run_id, state, call,
                     "outcome unknown: the process restarted during execution; verify before retrying",
                     True, appr.id if appr else state.last_llm_event_id,
-                    approval_id=appr.id if appr else None,
+                    approval_id=appr.id if appr else None, plain=True,
                 )
                 continue
             if appr is not None:
@@ -337,7 +355,7 @@ class AgentRunner:
                         run_id, state, call,
                         f"The reviewer rejected this tool call ({appr.reason or 'no reason given'}). "
                         "Do not repeat the same call.",
-                        True, appr.id, approval_id=appr.id, rejected=True,
+                        True, appr.id, approval_id=appr.id, rejected=True, plain=True,
                     )
                     continue
                 # granted: run with the approved (possibly edited) arguments
@@ -365,11 +383,16 @@ class AgentRunner:
                 tool = self.tools.get(call.name)
                 decision = classify(call.name, tool.meta if tool else None, policy)
                 if decision.action == "deny":
+                    sig = signature(call)
+                    if state.call_signatures.count(sig) + 1 >= cfg.loop_threshold:
+                        await self._fail(run_id, state, f"loop detected: {sig}", EventType.LOOP_DETECTED)
+                        return "failed"
                     await self._emit_result(
                         run_id, state, call,
                         f"This tool call is denied by policy (rule {decision.rule}).",
-                        True, state.last_llm_event_id,
+                        True, state.last_llm_event_id, plain=True, count_signature=sig,
                     )
+                    state.call_signatures.append(sig)
                     continue
 
             sig = signature(call)

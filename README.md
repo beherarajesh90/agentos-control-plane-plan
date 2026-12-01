@@ -2,7 +2,7 @@
 
 An open, self-hosted, vendor-neutral control plane for AI agent teams. Agents run durably, call tools through the Model Context Protocol (MCP), and every step they take is recorded as an event you can watch live, audit and replay.
 
-> Status: work in progress. Phases 1 to 3 are done; phase 4 (orchestration and approvals) is being designed. See [docs/PROGRESS.md](docs/PROGRESS.md) for the live build log.
+> Status: work in progress. Phases 1 to 3 are done; phase 4 is in progress: the approval gate (slices S0 to S2) works, multi-agent orchestration is next. See [docs/PROGRESS.md](docs/PROGRESS.md) for the live build log and [docs/PHASE4-DESIGN.md](docs/PHASE4-DESIGN.md) for the design.
 
 ## Why this exists
 
@@ -16,6 +16,7 @@ Closed agent products (for example Grok Bot) are rented black boxes tied to one 
 | Providers | Anthropic (Claude) and any OpenAI-compatible API such as OpenRouter, behind one provider interface |
 | MCP | Connect any MCP server (stdio or HTTP); tools appear namespaced as `server__tool` and are granted to agents by allowlist |
 | MCP server | AgentOS itself is an MCP server (`/mcp`): start runs and read status from other MCP clients |
+| Approvals | Fail-closed tool policy: un-annotated tools wait for a human; read-only tools run freely; rules allow, require or deny by glob. Parked runs hold no task and survive restarts; decisions are idempotent; gated tools run at most once; approvals expire |
 | Security | Tenant isolation (`demo` vs `private`), admin token, encrypted secret vault, prompt-injection wrapping of tool output, subprocess environment isolation, rate and concurrency limits |
 | Dashboard | Live run list, agent graph (React Flow), event timeline, Connections page for MCP servers and secrets, 3D hero (three.js) |
 | API | REST plus Server-Sent Events with heartbeat and `Last-Event-ID` resume |
@@ -26,6 +27,7 @@ Closed agent products (for example Grok Bot) are rented black boxes tied to one 
 |---|---|
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | System design: components, event model, run lifecycle, tenancy, security model |
 | [docs/TECH-STACK.md](docs/TECH-STACK.md) | Every technology used and why it was chosen |
+| [docs/PHASE4-DESIGN.md](docs/PHASE4-DESIGN.md) | Phase 4 design: approvals, delegation, planner, audit |
 | [docs/SPEC.md](docs/SPEC.md) | Requirements, API reference, configuration, event catalogue, roadmap |
 | [docs/PROGRESS.md](docs/PROGRESS.md) | Chronological build log, decisions, open items |
 
@@ -78,7 +80,8 @@ backend/src/agentos/
   llm/         Provider interface, Anthropic and OpenAI-compatible providers, pricing
   runtime/     Agent loop (runner), tool registry
   mcp/         MCP client manager, secret vault and server configs, platform MCP server
-  governance/  Prompt-injection defense (approvals and policy land here in phase 4)
+  governance/  Prompt-injection defense; approval policy and decision helpers
+  orchestrator/ Run supervisor (one task per run, wake-ups, shutdown)
   api/         FastAPI app: public, admin and MCP endpoints
   demo.py      Zero-cost scripted agent for the public demo
 backend/tests/ Pytest suite (runtime, API, MCP, tenancy, providers)
