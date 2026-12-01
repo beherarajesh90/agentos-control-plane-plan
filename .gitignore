@@ -8,3 +8,6 @@ node_modules/
 .pytest_cache/
 .ruff_cache/
 .pytest_tmp/
+*.log
+*.err
+.playwright-mcp/
