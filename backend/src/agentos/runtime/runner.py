@@ -105,6 +105,7 @@ def rebuild(events: list[Event]) -> RunState:
                 )
             )
             state.tools_hash = e.payload.get("request", {}).get("tools_hash", state.tools_hash)
+            state.called_ids = set()  # tool-call ids are only unique within one assistant turn
             turn_calls[:] = resp.tool_calls
             state.last_llm_event_id = e.event_id
             state.final_text = resp.text
@@ -176,10 +177,17 @@ class AgentRunner:
             run_id, type, payload, tenant_id=self.tenant_id, agent_id=state.config.name, **kw
         )
 
+    @staticmethod
+    def _totals(state: RunState) -> dict[str, Any]:
+        """Totals ride on terminal events so a parent can roll up cost without folding the child."""
+        return {"total_cost_usd": state.total_cost_usd, "total_tokens": state.total_tokens}
+
     async def _fail(self, run_id: str, state: RunState, reason: str, kind: EventType | None = None):
         if kind:
             await self._emit(run_id, state, kind, {"reason": reason})
-        await self._emit(run_id, state, EventType.RUN_FAILED, {"reason": reason})
+        await self._emit(
+            run_id, state, EventType.RUN_FAILED, {"reason": reason, **self._totals(state)}
+        )
         state.finished = state.failed = True
         return state
 
@@ -311,6 +319,7 @@ class AgentRunner:
                 },
             )
             state.last_llm_event_id = llm_event.event_id
+            state.called_ids = set()  # tool-call ids are only unique within one assistant turn
             state.tools_hash = tools_hash
             state.total_tokens += response.usage.total
             state.total_cost_usd += cost
@@ -331,7 +340,10 @@ class AgentRunner:
                 return await self._fail(run_id, state, f"max_tokens {request.max_tokens} reached")
             if not response.tool_calls:
                 await self._emit(
-                    run_id, state, EventType.RUN_COMPLETED, {"text": response.text}
+                    run_id,
+                    state,
+                    EventType.RUN_COMPLETED,
+                    {"text": response.text, **self._totals(state)},
                 )
                 state.finished = True
                 return state

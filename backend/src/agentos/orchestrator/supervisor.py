@@ -1,0 +1,110 @@
+"""RunSupervisor: owns the in-process tasks that drive runs.
+
+Invariants:
+  - at most one task per run (two runners on one run would duplicate side effects);
+  - a wake-up that arrives while a run's task is finishing is never lost: the task loops once
+    more instead of exiting (the check of `_rerun` and the removal from `active` happen with no
+    `await` in between, so no wake-up can slip through);
+  - shutdown cancels tasks without appending `RunCancelled`, so interrupted runs resume on the
+    next start (only an explicit user cancel is terminal).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Callable
+
+from agentos.events.store import EventStore, RunClosed
+from agentos.runtime.runner import AgentConfig, AgentRunner
+
+log = logging.getLogger("agentos.supervisor")
+
+RunnerFactory = Callable[[str, str | None], AgentRunner]  # (tenant, model) -> runner
+
+
+class RunSupervisor:
+    def __init__(self, store: EventStore, runner_factory: RunnerFactory) -> None:
+        self.store = store
+        self.runner_factory = runner_factory
+        self.active: dict[str, asyncio.Task] = {}
+        self._rerun: set[str] = set()
+        self._tenants: dict[str, str] = {}
+
+    @property
+    def root_count(self) -> int:
+        """Admission control counts root runs only; children are bounded by fan-out caps."""
+        return sum(1 for rid in self.active if "." not in rid)
+
+    def ensure_running(
+        self,
+        run_id: str,
+        tenant: str,
+        goal: str | None = None,
+        config: AgentConfig | None = None,
+        model: str | None = None,
+    ) -> None:
+        """Start the run's task, or ask the existing one to take another pass over the log."""
+        self._tenants[run_id] = tenant
+        if run_id in self.active:
+            self._rerun.add(run_id)
+            return
+        self.active[run_id] = asyncio.create_task(
+            self._drive(run_id, tenant, goal, config, model or (config.model if config else None))
+        )
+
+    async def _drive(
+        self,
+        run_id: str,
+        tenant: str,
+        goal: str | None,
+        config: AgentConfig | None,
+        model: str | None,
+    ) -> None:
+        try:
+            while True:
+                self._rerun.discard(run_id)
+                try:
+                    await self.runner_factory(tenant, model).run(run_id, goal, config)
+                except RunClosed:
+                    pass  # cancelled or finished underneath us; nothing more to do
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    log.exception("run %s crashed", run_id)
+                goal = config = None  # later passes resume from the log
+                # No await between this check and the removal below.
+                if run_id not in self._rerun:
+                    return
+        finally:
+            self.active.pop(run_id, None)
+            self._tenants.pop(run_id, None)
+
+    async def tenant_of(self, run_id: str) -> str | None:
+        if run_id in self._tenants:
+            return self._tenants[run_id]
+        first = await self.store.read(run_id)
+        return first[0].tenant_id if first else None
+
+    async def resume_unfinished(self, tenants: set[str]) -> None:
+        """Resume runs interrupted by a restart (single instance only until leases exist)."""
+        for run_id in await self.store.unfinished_runs():
+            events = await self.store.read(run_id)
+            if not events or events[0].tenant_id not in tenants:
+                continue
+            model = (events[0].payload.get("agent") or {}).get("model")
+            try:
+                self.ensure_running(run_id, events[0].tenant_id, model=model)
+            except Exception:  # e.g. missing provider key: leave the run for a later start
+                log.exception("could not resume %s", run_id)
+
+    async def shutdown(self) -> None:
+        running = list(self.active.values())
+        for task in running:
+            task.cancel()
+        # Wait so no task still holds a DB connection when the engine closes.
+        await asyncio.gather(*running, return_exceptions=True)
+        # A task cancelled before its first step never runs its `finally`, so clear explicitly.
+        self.active.clear()
+        self._rerun.clear()
+        self._tenants.clear()

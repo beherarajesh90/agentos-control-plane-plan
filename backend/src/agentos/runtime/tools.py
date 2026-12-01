@@ -18,11 +18,20 @@ class ToolError(Exception):
 
 
 @dataclass
+class ToolMeta:
+    """Hints used by approval policy. None means unknown, which is treated as not safe."""
+
+    read_only: bool | None = None
+    destructive: bool | None = None
+
+
+@dataclass
 class Tool:
     name: str
     description: str
     fn: ToolFn
     input_schema: dict[str, Any] = field(default_factory=lambda: {"type": "object"})
+    meta: ToolMeta = field(default_factory=ToolMeta)
 
     def spec(self) -> ToolSpec:
         return ToolSpec(

@@ -10,7 +10,8 @@ interface Stream {
   closed: boolean;
 }
 
-const isTerminal = (e: AgentEvent) => e.type === "RunCompleted" || e.type === "RunFailed";
+const isTerminal = (e: AgentEvent) =>
+  e.type === "RunCompleted" || e.type === "RunFailed" || e.type === "RunCancelled";
 
 /** EventSource cannot send an Authorization header, so private runs use fetch + a stream reader. */
 async function readAdminStream(

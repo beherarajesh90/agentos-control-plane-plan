@@ -31,6 +31,7 @@ from agentos.mcp.vault import McpServerConfigs, McpServerRow, Vault, build_targe
 from agentos.llm.openai_compat import OpenAICompatProvider
 from agentos.llm.pricing import PRICING
 from agentos.llm.providers import AnthropicProvider
+from agentos.orchestrator.supervisor import RunSupervisor
 from agentos.runtime.runner import AgentConfig, AgentRunner
 from agentos.runtime.tools import ToolRegistry
 
@@ -107,7 +108,6 @@ class SecretIn(BaseModel):
 
 def create_app(store: EventStore | None = None) -> FastAPI:
     store = store or EventStore(os.environ.get("DATABASE_URL", "sqlite+aiosqlite:///agentos.db"))
-    tasks: dict[str, asyncio.Task] = {}
     starts: dict[str, deque[float]] = defaultdict(deque)
     registry = ToolRegistry()  # admin-connected MCP tools; demo runs can never reach them
     mcp = McpManager(registry)
@@ -129,8 +129,6 @@ def create_app(store: EventStore | None = None) -> FastAPI:
             vault = Vault(store)
         return vault
 
-    run_tenants: dict[str, str] = {}  # tenant of runs started in this process (before first event)
-
     def provider_for(model: str):
         """Claude models go to Anthropic; everything else goes through OpenRouter."""
         return AnthropicProvider() if model.startswith("claude-") else OpenAICompatProvider()
@@ -150,6 +148,9 @@ def create_app(store: EventStore | None = None) -> FastAPI:
             )
         raise ValueError(f"unknown tenant: {tenant}")
 
+    sup = RunSupervisor(store, runner_for)
+    tenant_of = sup.tenant_of
+
     def launch(
         run_id: str,
         tenant: str,
@@ -157,22 +158,7 @@ def create_app(store: EventStore | None = None) -> FastAPI:
         config: AgentConfig | None = None,
         model: str | None = None,
     ) -> None:
-        run_tenants[run_id] = tenant
-        runner = runner_for(tenant, model or (config.model if config else None))
-        task = asyncio.create_task(runner.run(run_id, goal, config))
-        tasks[run_id] = task
-
-        def done(_t: asyncio.Task, rid: str = run_id) -> None:
-            tasks.pop(rid, None)
-            run_tenants.pop(rid, None)
-
-        task.add_done_callback(done)
-
-    async def tenant_of(run_id: str) -> str | None:
-        if run_id in run_tenants:
-            return run_tenants[run_id]
-        events = await store.read(run_id)
-        return events[0].tenant_id if events else None
+        sup.ensure_running(run_id, tenant, goal, config, model)
 
     def admit(client: str) -> None:
         """Admission control (rate and concurrency) shared by every run entry point."""
@@ -182,7 +168,7 @@ def create_app(store: EventStore | None = None) -> FastAPI:
             window.popleft()
         if len(window) >= RATE_LIMIT_PER_MIN:
             raise HTTPException(429, "rate limit exceeded")
-        if len(tasks) >= MAX_CONCURRENT_RUNS:
+        if sup.root_count >= MAX_CONCURRENT_RUNS:
             raise HTTPException(429, "too many concurrent runs")
         window.append(now)
 
@@ -241,22 +227,11 @@ def create_app(store: EventStore | None = None) -> FastAPI:
                 except Exception:  # one bad server must not stop the API
                     pass
         # Resume runs interrupted by a restart. Single-instance only until leases exist.
-        for run_id in await store.unfinished_runs():
-            tenant = await tenant_of(run_id)
-            if tenant == DEMO_TENANT:
-                launch(run_id, DEMO_TENANT)
-            elif tenant == PRIVATE_TENANT and os.environ.get("ADMIN_TOKEN"):
-                first = (await store.read(run_id))[0]
-                try:  # provider key missing => leave the run unresumed rather than crash startup
-                    launch(run_id, PRIVATE_TENANT, model=first.payload["agent"]["model"])
-                except Exception:
-                    pass
+        await sup.resume_unfinished(
+            {DEMO_TENANT} | ({PRIVATE_TENANT} if os.environ.get("ADMIN_TOKEN") else set())
+        )
         yield
-        running = list(tasks.values())
-        for task in running:
-            task.cancel()
-        # Wait for cancellation so no task still holds a DB connection when the engine closes.
-        await asyncio.gather(*running, return_exceptions=True)
+        await sup.shutdown()
         await mcp.aclose()
         await store.close()
 

@@ -3,12 +3,14 @@ export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000
 export type EventType =
   | "RunStarted" | "StepStarted" | "LLMCalled" | "ToolCalled" | "ToolResult"
   | "MessageSent" | "TaskAssigned" | "ApprovalRequested" | "ApprovalGranted"
-  | "ApprovalRejected" | "BudgetExceeded" | "LoopDetected" | "RunCompleted" | "RunFailed";
+  | "ApprovalRejected" | "BudgetExceeded" | "LoopDetected" | "RunCompleted" | "RunFailed"
+  | "RunCancelled" | "PlanCreated" | "TaskCompleted";
 
 export const EVENT_TYPES: EventType[] = [
   "RunStarted", "StepStarted", "LLMCalled", "ToolCalled", "ToolResult", "MessageSent",
   "TaskAssigned", "ApprovalRequested", "ApprovalGranted", "ApprovalRejected",
   "BudgetExceeded", "LoopDetected", "RunCompleted", "RunFailed",
+  "RunCancelled", "PlanCreated", "TaskCompleted",
 ];
 
 export interface AgentEvent {

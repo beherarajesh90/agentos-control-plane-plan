@@ -1,6 +1,6 @@
 # Phase 4 design: orchestration, approvals, budgets, audit
 
-Status: design approved for implementation planning (produced by the architect agent, reviewed against the code). Implementation proceeds in the slices in section 7.
+Status: proposed (produced by the architect agent, reviewed against the code and by the advisor); implementing in the slices in section 7. The defaults in section 9 stand unless you change them.
 
 ## 0. Decisions in brief
 
@@ -14,9 +14,9 @@ Status: design approved for implementation planning (produced by the architect a
 1. **`EventStore.append`** (inside the existing per-run lock and session): terminal guard (raise `RunClosed` if the last event is terminal); optional `precondition` callback over the run's events raising `Conflict`; map `IntegrityError` on `uq_events_run_seq` to `Conflict`; add `last_event(run_id)`; add `query(tenant, types, run_prefix, after_id, limit)` with the global row id as cursor; `list_runs(roots_only)`; SQLite `journal_mode=WAL` and `busy_timeout=5000`.
 2. **`events/schema.py`:** add `RunCancelled` (terminal), `PlanCreated`, `TaskCompleted` (names within 32 characters). Terminal payloads gain `total_cost_usd` and `total_tokens`. Fix `get_run` in the platform MCP server so a cancelled run is not reported as completed. Update the frontend event union and `isTerminal`.
 3. **`orchestrator/supervisor.py` (`RunSupervisor`)** extracted from the `create_app` closures: `ensure_running`, `spawn_child`, `cancel`, `sweep`, `expire_approvals`, `active`. Injectable `provider_factory` and `clock`. One task per run plus a `rerun` set so wakeups are never lost (check the set and pop the task with no `await` between). Shutdown cancels tasks without appending `RunCancelled`, so they resume on restart. Admission control counts root runs only.
-4. **`runtime/runner.py`:** `_execute_pending` returns `done | failed | parked`. `rebuild()` gains per-turn state (`turn_id`, approvals, executed, children keyed by `(turn_id, call_id)`) and cumulative state (signatures, reserved and spent cost, lineage, team, limits, kind) and a derived status. **Bug to fix first:** `called_ids` is run-wide and keyed by `call.id`, but ids repeat across turns (the demo provider hardcodes one; free OpenRouter models may duplicate or omit ids). Key everything by `(turn_id, call_id)` and synthesize ids when missing or duplicated. Keep the `rebuild == live` property test and extend it to every scenario.
+4. **`runtime/runner.py`:** `_execute_pending` returns `done | failed | parked`. `rebuild()` gains per-turn state (`turn_id`, approvals, executed, children keyed by `(turn_id, call_id)`) and cumulative state (signatures, reserved and spent cost, lineage, team, limits, kind) and a derived status. **Bug to fix first:** `called_ids` is run-wide and keyed by `call.id`, but ids repeat across turns (the demo provider hardcodes one; free OpenRouter models may duplicate or omit ids). Key everything by `(turn_id, call_id)`. Synthesize ids for missing or duplicated ones **only inside `OpenAICompatProvider` at parse time**, so the synthesized ids are stored in the `LLMCalled` response and rebuild sees the same ones. Never rewrite Anthropic tool-call ids: `provider_blocks` replay the original `tool_use` ids and a mismatched `tool_result` id is a 400. Keep the `rebuild == live` property test and extend it to every scenario.
 5. **`Tool.meta`** (`read_only`, `destructive`) filled by the MCP manager from tool annotations (read defensively; `annotations` may be `None`).
-6. **`LLMRequest.tool_choice`** (force a named tool) for the planner; whether free OpenRouter models honor it is unverified, so the repair loop covers it.
+6. **No forced `tool_choice`.** Forced `any`/`tool` returns a 400 on `claude-opus-5-5` and `claude-sonnet-5-5`, and free OpenRouter models may ignore it. The planner offers a `submit_plan` tool with `auto` choice, instructs the model to call it, and treats a text reply as a repair-loop failure. On Claude, `strict: true` or `output_config.format` is a later refinement.
 7. **`AgentConfig` and `AgentSpec`:** `approvals: list[ApprovalRule]`; `AdminRun` gains `mode` (agent or plan), `team` (at most 4 members), limits and policy fields. A `RunStarted` without a `policy` key means no gating, so old unfinished runs do not park on resume.
 8. **Tests:** a stateless `RuleProvider` in `tests/fakes.py` (response is a function of agent and last message). The pop-based `ScriptedProvider` breaks across restarts and with parallel children.
 
@@ -54,7 +54,7 @@ Expiry: absolute `expires_at` (rule `ttl_s`, else run default 24 hours). A lifes
 
 ## 4. Planner
 
-`mode: "plan"` runs a `PlanRunner`. A forced `submit_plan` tool call returns `{tasks: [{id, agent, goal, depends_on}]}` (at most 8). Validation: unique ids, dependencies exist, agents in the roster, topological sort for cycles. Invalid plans get a repair loop (two retries) then `RunFailed`. Events: `PlanCreated`, `TaskAssigned{source: plan}`, `TaskCompleted`. A deterministic scheduler launches ready tasks up to the parallelism cap; each child's goal is its task text plus dependency outputs wrapped as untrusted. On task failure with nothing running and replans left (2), the planner revises the plan while keeping completed tasks. When all tasks complete, one tool-less LLM call synthesizes the result.
+`mode: "plan"` runs a `PlanRunner`. A `submit_plan` tool call (auto choice, with instructions to call it) returns `{tasks: [{id, agent, goal, depends_on}]}` (at most 8). Validation: unique ids, dependencies exist, agents in the roster, topological sort for cycles. Invalid plans get a repair loop (two retries) then `RunFailed`. Events: `PlanCreated`, `TaskAssigned{source: plan}`, `TaskCompleted`. A deterministic scheduler launches ready tasks up to the parallelism cap; each child's goal is its task text plus dependency outputs wrapped as untrusted. On task failure with nothing running and replans left (2), the planner revises the plan while keeping completed tasks. When all tasks complete, one tool-less LLM call synthesizes the result.
 
 ## 5. Audit log
 
@@ -78,7 +78,7 @@ Dashboard: an approvals inbox (polling, toast on new request, JSON arguments wit
 | S5 | UI | Inbox, audit tab, cancel, verified in the browser |
 | S6 | Delegation | Parallel children; subset rule; frozen tools; inherited rules; escrow caps; crash recovery with exactly one child; cancel cascade; wrapped child output |
 | S7 | Exit criterion | Root delegates, child hits a gate, app restarts, approve; child runs the tool exactly once, no duplicate child, parent completes (SQLite and Postgres) |
-| S8 | Planner | `tool_choice` in both providers; dependency order with parallelism; repair; replan; restart mid-plan |
+| S8 | Planner | `submit_plan` via auto tool choice on both providers; text reply triggers repair; dependency order with parallelism; repair; replan; restart mid-plan |
 | S9 | Task board and tree | `/tree` shape; merged stream |
 | S10 | Optional | Scripted demo team; peer `send_message` |
 
@@ -89,7 +89,7 @@ Dashboard: an approvals inbox (polling, toast on new request, JSON arguments wit
 3. Policy bypass through lying MCP hints, delegation or edited arguments: explicit rules beat hints, rule union, frozen allowlists, schema validation, tenant checks.
 4. Injected content driving delegation spend: roster only, escrow, fanout and parallelism caps, loop detection.
 5. SQLite write contention with parallel children: WAL and busy timeout; run the suite on Postgres too.
-6. Free OpenRouter models ignoring `tool_choice` or mangling call ids: repair loop, id synthesis, pin a model for the planner.
+6. Free OpenRouter models skipping `submit_plan` or mangling call ids: repair loop, id synthesis in the OpenAI-compatible provider, pin a model for the planner.
 7. `rebuild` and the live runner drifting: keep the property test per scenario.
 8. Budget overshoot of one call per run.
 

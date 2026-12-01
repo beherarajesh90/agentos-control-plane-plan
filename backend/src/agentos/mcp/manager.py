@@ -18,7 +18,7 @@ from typing import Any
 
 from mcp import Client
 
-from agentos.runtime.tools import Tool, ToolError, ToolRegistry
+from agentos.runtime.tools import Tool, ToolError, ToolMeta, ToolRegistry
 
 MAX_OUTPUT_CHARS = 20_000
 # No underscores: a double underscore is the namespace separator.
@@ -83,8 +83,19 @@ class McpManager:
             full = f"{name}__{t.name}"
             if not _TOOL_NAME.match(full):
                 continue  # one invalid third-party name would make the whole provider request fail
+            ann = getattr(t, "annotations", None)  # may be None; hints are advisory only
+            meta = ToolMeta(
+                read_only=getattr(ann, "read_only_hint", None),
+                destructive=getattr(ann, "destructive_hint", None),
+            )
             self.registry.register(
-                Tool(full, t.description or "", self._caller(client, t.name), dict(t.input_schema))
+                Tool(
+                    full,
+                    t.description or "",
+                    self._caller(client, t.name),
+                    dict(t.input_schema),
+                    meta,
+                )
             )
             server.tools.append(full)
         self._servers[name] = server

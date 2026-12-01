@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import uuid
 from typing import Any
 
 from agentos.llm.base import LLMRequest, LLMResponse, Message, ToolCall, Usage
@@ -49,6 +50,7 @@ def from_openai_response(resp: Any, requested_model: str) -> LLMResponse:
     choice = resp.choices[0]
     msg = choice.message
     calls: list[ToolCall] = []
+    seen: set[str] = set()
     for tc in getattr(msg, "tool_calls", None) or []:
         try:
             args = json.loads(tc.function.arguments or "{}")
@@ -57,7 +59,11 @@ def from_openai_response(resp: Any, requested_model: str) -> LLMResponse:
         except ValueError:
             # Surface malformed arguments to the tool (it will return an error the model can fix).
             args = {"_parse_error": str(tc.function.arguments)[:200]}
-        calls.append(ToolCall(id=tc.id, name=tc.function.name, arguments=args))
+        # Some compatible servers omit ids or repeat them within one response. The synthesized id
+        # is stored in the LLMCalled event, so rebuild sees exactly what the model was shown.
+        call_id = tc.id if tc.id and tc.id not in seen else f"call_{uuid.uuid4().hex[:12]}"
+        seen.add(call_id)
+        calls.append(ToolCall(id=call_id, name=tc.function.name, arguments=args))
     usage = getattr(resp, "usage", None)
     return LLMResponse(
         model=getattr(resp, "model", None) or requested_model,

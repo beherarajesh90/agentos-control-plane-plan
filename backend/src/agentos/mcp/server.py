@@ -9,7 +9,6 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
-from agentos.events.schema import TERMINAL_EVENTS
 from agentos.events.store import EventStore
 
 
@@ -40,13 +39,11 @@ def build_platform_server(store: EventStore, launch: Callable[[str], str]) -> MC
         if not events:
             raise ValueError("run not found")
         last = events[-1]
-        status = (
-            "failed"
-            if last.type.value == "RunFailed"
-            else "completed"
-            if last.type in TERMINAL_EVENTS
-            else "running"
-        )
+        status = {
+            "RunFailed": "failed",
+            "RunCompleted": "completed",
+            "RunCancelled": "cancelled",
+        }.get(last.type.value, "running")
         return {
             "run_id": run_id,
             "status": status,

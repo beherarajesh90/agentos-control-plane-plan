@@ -113,3 +113,13 @@ Live slice verified in browser: a real model (`openrouter/free` via OpenRouter) 
 
 ## Phase 4 design (architect agent, 2026-12-01)
 Saved as `docs/PHASE4-DESIGN.md`: parent/child runs, parking via rebuild(), approval gates with at-most-once execution for gated tools, escrow budgets, roster-based delegation (no privilege escalation), planner with replan, audit query, slices S0 to S10. Build order starts with S0 prerequisites (store guards, supervisor extraction, call-id keying by (turn_id, call_id), tool meta). Documentation files (README, ARCHITECTURE, TECH-STACK, SPEC) written earlier; update ARCHITECTURE and SPEC as slices land.
+
+## Phase 4 S0 (prerequisites) DONE
+- Store: terminal guard (`RunClosed`), `precondition` callback and `Conflict` (also from unique-constraint races), `last_event`, tenant-scoped `query` with global cursor and run-prefix tree selection, `list_runs(roots_only)`, SQLite WAL + busy_timeout.
+- Events: `RunCancelled` (terminal), `PlanCreated`, `TaskCompleted`; terminal payloads carry `total_cost_usd` and `total_tokens`; platform MCP `get_run` reports cancelled; frontend union and `isTerminal` updated.
+- `orchestrator/supervisor.py` `RunSupervisor`: one task per run, no lost wake-ups (`rerun`), shutdown appends nothing, `resume_unfinished(tenants)`; app.py now uses it (admission control still in app.py so tests can patch limits).
+- Runner: tool-call ids keyed per assistant turn (ids repeat across turns; bug fixed, test added). Synthesized ids only in `OpenAICompatProvider`; Anthropic ids are never rewritten (provider_blocks replay them).
+- `Tool.meta` (read_only/destructive) filled from MCP annotations. Real filesystem server annotations verified: read/list/search/info tools `read_only=True`; write/edit/move/copy/create/append `read_only=False` (edit/move/write `destructive=True`).
+- No forced `tool_choice` anywhere (design amended: planner uses `submit_plan` with auto choice).
+- 89 tests pass on SQLite and on Postgres (port 5433). Browser re-verified after refactor: demo run, private file-reader run, MCP server reconnected after API restart.
+- NEXT: S1 single-agent approval gate. Note default-require parks un-annotated tools: the admin-run tests using `echo__*` and the dashboard preset need explicit allow rules once gating lands.

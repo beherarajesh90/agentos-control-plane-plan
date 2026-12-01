@@ -25,9 +25,12 @@ class EventType(StrEnum):
     LOOP_DETECTED = "LoopDetected"
     RUN_COMPLETED = "RunCompleted"
     RUN_FAILED = "RunFailed"
+    RUN_CANCELLED = "RunCancelled"
+    PLAN_CREATED = "PlanCreated"
+    TASK_COMPLETED = "TaskCompleted"
 
 
-TERMINAL_EVENTS = {EventType.RUN_COMPLETED, EventType.RUN_FAILED}
+TERMINAL_EVENTS = {EventType.RUN_COMPLETED, EventType.RUN_FAILED, EventType.RUN_CANCELLED}
 
 
 def _now() -> datetime:
