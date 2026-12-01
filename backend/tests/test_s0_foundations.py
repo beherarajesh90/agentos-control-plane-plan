@@ -234,3 +234,10 @@ async def test_mcp_annotations_become_tool_meta_and_missing_means_unknown():
         assert m.registry.get("h__poke").meta.read_only is None
     finally:
         await m.aclose()
+
+
+async def test_event_timestamps_are_timezone_aware_on_every_read_path(store):
+    live = await store.append("r", E.RUN_STARTED, {})  # as published to subscribers
+    stored = (await store.read("r"))[0]  # as read back (SQLite drops tzinfo on read)
+    assert live.ts.tzinfo is not None and stored.ts.tzinfo is not None
+    assert stored.ts - live.ts == (stored.ts - live.ts) * 0  # same instant, not shifted by an offset

@@ -45,6 +45,7 @@ from agentos.llm.openai_compat import OpenAICompatProvider
 from agentos.llm.pricing import PRICING
 from agentos.llm.providers import AnthropicProvider
 from agentos.orchestrator.supervisor import RunSupervisor
+from agentos.runtime.call_inspector import reconstruct_call
 from agentos.runtime.runner import AgentConfig, AgentRunner
 from agentos.runtime.tools import ToolRegistry
 
@@ -463,6 +464,23 @@ def create_app(
             raise HTTPException(410, "approval expired") from exc
         sup.ensure_running(req.run_id, PRIVATE_TENANT)
         return {"approval_id": approval_id, "status": "granted" if grant else "rejected"}
+
+    async def call_detail(run_id: str, event_id: str) -> dict:
+        try:
+            return reconstruct_call(await store.read(run_id), event_id)
+        except KeyError as exc:
+            raise HTTPException(404, "call not found") from exc
+
+    @app.get("/admin/runs/{run_id}/calls/{event_id}", dependencies=[Depends(admin)])
+    async def private_call(run_id: str, event_id: str) -> dict:
+        """The exact request reconstructed for one recorded model call, plus its response."""
+        await require_tenant(run_id, PRIVATE_TENANT)
+        return await call_detail(run_id, event_id)
+
+    @app.get("/runs/{run_id}/calls/{event_id}")
+    async def demo_call(run_id: str, event_id: str) -> dict:
+        await require_tenant(run_id, DEMO_TENANT)
+        return await call_detail(run_id, event_id)
 
     @app.get("/admin/approvals", dependencies=[Depends(admin)])
     async def list_approvals(status: Literal["pending"] = "pending") -> list[dict]:

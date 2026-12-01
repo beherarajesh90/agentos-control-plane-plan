@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections import defaultdict
 from collections.abc import AsyncIterator, Callable
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import (
@@ -68,7 +68,8 @@ class EventRow(Base):
             agent_id=self.agent_id,
             parent_id=self.parent_id,
             seq=self.seq,
-            ts=self.ts,
+            # SQLite drops the timezone on read; stored values are always UTC.
+            ts=self.ts if self.ts.tzinfo else self.ts.replace(tzinfo=UTC),
             type=EventType(self.type),
             payload=self.payload,
         )

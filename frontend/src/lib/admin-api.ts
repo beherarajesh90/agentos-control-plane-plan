@@ -143,3 +143,6 @@ export const listSecrets = () => call<string[]>("/admin/secrets");
 export const putSecret = (name: string, value: string) =>
   call<void>(`/admin/secrets/${name}`, { method: "PUT", body: JSON.stringify({ value }) });
 export const deleteSecret = (name: string) => call<void>(`/admin/secrets/${name}`, { method: "DELETE" });
+
+export const fetchPrivateCall = (runId: string, eventId: string) =>
+  call<import("@/lib/api").CallDetail>(`/admin/runs/${runId}/calls/${eventId}`);

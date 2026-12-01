@@ -44,3 +44,41 @@ export const startRun = (goal: string) =>
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ goal }),
   }).then((r) => json<{ run_id: string }>(r));
+
+export interface CallDetail {
+  event_id: string;
+  seq: number;
+  agent: string | null;
+  request: {
+    model: string;
+    system: string;
+    messages: ChatMessage[];
+    tools: { name: string; description: string; input_schema: Record<string, unknown> }[];
+    max_tokens: number;
+    effort: string | null;
+    system_hash?: string;
+    tools_hash?: string;
+  };
+  wire: { format: string; endpoint: string; body: Record<string, unknown> };
+  response: {
+    model: string;
+    text: string;
+    tool_calls: { id: string; name: string; arguments: Record<string, unknown> }[];
+    usage: { input_tokens: number; output_tokens: number };
+    stop_reason: string;
+    provider_blocks?: Record<string, unknown>[] | null;
+  };
+  cost_usd: number;
+  latency_ms: number | null;
+}
+
+export interface ChatMessage {
+  role: "user" | "assistant";
+  text?: string;
+  tool_calls?: { id: string; name: string; arguments: Record<string, unknown> }[];
+  tool_results?: { tool_call_id: string; content: string; is_error?: boolean }[];
+  provider_blocks?: Record<string, unknown>[];
+}
+
+export const fetchPublicCall = (runId: string, eventId: string) =>
+  fetch(`${API_URL}/runs/${runId}/calls/${eventId}`).then((r) => json<CallDetail>(r));
