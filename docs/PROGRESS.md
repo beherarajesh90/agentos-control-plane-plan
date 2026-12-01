@@ -25,7 +25,7 @@ Open, self-hosted, vendor-neutral control plane for AI agent teams: live dashboa
 | Phase | State |
 |---|---|
 | 1 Foundation | Done (committed). Anthropic live smoke test pending (needs ANTHROPIC_API_KEY) |
-| 2 Visibility + cloud deploy | In progress: FastAPI + SSE done (14 tests pass). Dashboard v1 verified in browser against live API (docs/dashboard-v1.png). Advisor blockers done: public-safety limits, SSE heartbeat/resume/404, startup resume sweep, Postgres test run (19 pass on SQLite and Postgres). Remaining: Dockerfile(s), CI/CD, host choice, first cloud deploy, 21st.dev/UI polish |
+| 2 Visibility (cloud deploy deferred) | Done locally: FastAPI + SSE done (14 tests pass). Dashboard v1 verified in browser against live API (docs/dashboard-v1.png). Advisor blockers done: public-safety limits, SSE heartbeat/resume/404, startup resume sweep, Postgres test run (19 pass on SQLite and Postgres). Remaining: Dockerfile(s), CI/CD, host choice, first cloud deploy, 21st.dev/UI polish |
 | 3-10 | Not started |
 
 ## Done so far (phase 1)
@@ -66,3 +66,12 @@ Open, self-hosted, vendor-neutral control plane for AI agent teams: live dashboa
 - Fallback if Oracle capacity is unavailable: Render or Railway for the API, Neon free Postgres.
 - UI pick (user said choose the best): 21st.dev via shadcn CLI for blocks, Magic UI for 1-2 effects, recharts (already installed) for charts. Skip AI Elements until verified. Install when a view needs them.
 - Next work that needs no account: Dockerfiles (api, web), prod compose + Caddyfile, Terraform skeleton, GitHub Actions CI.
+
+## Deployment deferred (user decision, 2026-12-01)
+Cloud deploy (Oracle VM, Terraform, CI/CD, domain) is postponed until later. Build continues locally with phase 3 (MCP). Plan note "deploy continuously" is suspended; revisit before phase 9. Public-safety limits already in the API so deploy stays safe when resumed.
+
+## Phase 3 (MCP) progress
+- `backend/src/agentos/mcp/manager.py`: McpManager using official `mcp` SDK 2.3.0 (`mcp.Client`; v2 renamed FastMCP to `MCPServer`). Tools namespaced `<server>__<tool>`; each connection owned by a dedicated task (anyio cancel scopes cannot cross tasks); output capped at 20k chars; MCP errors become error results.
+- Agent allowlists accept globs (`github__*`) via `ToolRegistry.resolve`. 27 tests pass.
+- TODO phase 3: API endpoints to add/list/remove servers, credential vault, platform-as-MCP-server, real servers (filesystem, GitHub), Connections page, prompt-injection filter on tool output, then advisor review.
+- Remote: https://github.com/beherarajesh90/agentos-control-plane-plan (user-created, was empty).

@@ -1,7 +1,8 @@
-"""Tool registry. MCP-discovered tools will register here too (phase 3)."""
+"""Tool registry. MCP-discovered tools register here too (see agentos.mcp.manager)."""
 
 from __future__ import annotations
 
+import fnmatch
 import inspect
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -10,6 +11,10 @@ from typing import Any
 from agentos.llm.base import ToolSpec
 
 ToolFn = Callable[[dict[str, Any]], str | Awaitable[str]]
+
+
+class ToolError(Exception):
+    """Raised by a tool to report a failure the model should see (becomes an error result)."""
 
 
 @dataclass
@@ -43,5 +48,13 @@ class ToolRegistry:
     def get(self, name: str) -> Tool | None:
         return self._tools.get(name)
 
-    def specs(self, names: list[str]) -> list[ToolSpec]:
-        return [self._tools[n].spec() for n in names if n in self._tools]
+    def unregister_prefix(self, prefix: str) -> None:
+        for name in [n for n in self._tools if n.startswith(prefix)]:
+            del self._tools[name]
+
+    def resolve(self, patterns: list[str]) -> list[str]:
+        """Expand allowlist patterns (exact names or globs like `github__*`) to tool names."""
+        return [n for n in self._tools if any(fnmatch.fnmatchcase(n, p) for p in patterns)]
+
+    def specs(self, patterns: list[str]) -> list[ToolSpec]:
+        return [self._tools[n].spec() for n in self.resolve(patterns)]

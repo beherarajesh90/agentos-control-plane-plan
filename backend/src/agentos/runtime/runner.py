@@ -203,7 +203,7 @@ class AgentRunner:
         return None
 
     async def _invoke(self, cfg: AgentConfig, call: ToolCall) -> tuple[str, bool]:
-        if call.name not in cfg.tools:
+        if call.name not in self.tools.resolve(cfg.tools):
             return f"tool not permitted for agent '{cfg.name}': {call.name}", True
         tool = self.tools.get(call.name)
         if tool is None:
