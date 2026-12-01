@@ -58,3 +58,11 @@ Open, self-hosted, vendor-neutral control plane for AI agent teams: live dashboa
 - Hosting final choice (Fly.io vs AWS) at phase 2 kickoff.
 - Jev access/pricing unverified (sources conflict).
 - Project name "AgentOS" placeholder; check clashes.
+
+## Hosting decision (pending user account setup)
+- Fly.io has no real free tier for new accounts (trial only). Render free sleeps after 15 min. Koyeb/Railway limits conflict across sources.
+- Recommended: Oracle Cloud Always Free ARM VM (always on, card needed, verify current size: sources say 4 OCPU/24 GB or halved to 2/12 in mid-2026; idle VMs can be reclaimed) running Docker Compose (API, Postgres+pgvector, Caddy for TLS), provisioned with Terraform, deployed by GitHub Actions over SSH. Dashboard on Vercel Hobby.
+- Why not Cloud Run: scale-to-zero and CPU throttling after response break in-process background runs unless always-on CPU is paid for.
+- Fallback if Oracle capacity is unavailable: Render or Railway for the API, Neon free Postgres.
+- UI pick (user said choose the best): 21st.dev via shadcn CLI for blocks, Magic UI for 1-2 effects, recharts (already installed) for charts. Skip AI Elements until verified. Install when a view needs them.
+- Next work that needs no account: Dockerfiles (api, web), prod compose + Caddyfile, Terraform skeleton, GitHub Actions CI.
