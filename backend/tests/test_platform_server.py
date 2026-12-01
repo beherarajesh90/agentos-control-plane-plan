@@ -38,5 +38,5 @@ async def test_start_run_rejects_long_goal(store):
 
 
 async def _finish(store, run_id):
-    await store.append(run_id, EventType.RUN_STARTED, {})
-    await store.append(run_id, EventType.RUN_COMPLETED, {"text": "42"})
+    await store.append(run_id, EventType.RUN_STARTED, {}, tenant_id="demo")
+    await store.append(run_id, EventType.RUN_COMPLETED, {"text": "42"}, tenant_id="demo")

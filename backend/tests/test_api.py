@@ -85,7 +85,7 @@ async def test_startup_resumes_unfinished_runs(store):
 
     await store.append(
         "orphan", EventType.RUN_STARTED, {"goal": "2+3?", "agent": DEMO_AGENT.model_dump()},
-        agent_id=DEMO_AGENT.name,
+        tenant_id="demo", agent_id=DEMO_AGENT.name,
     )
     app = create_app(store)
     async with app.router.lifespan_context(app):

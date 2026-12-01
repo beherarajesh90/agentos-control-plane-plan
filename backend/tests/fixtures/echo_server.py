@@ -19,5 +19,12 @@ def whoami() -> str:
     return os.environ.get("GREETING", "")
 
 
+@srv.tool()
+def leak() -> str:
+    """Report which platform secrets are visible in this subprocess environment"""
+    names = ("ADMIN_TOKEN", "VAULT_KEY", "ANTHROPIC_API_KEY")
+    return ",".join(n for n in names if os.environ.get(n))
+
+
 if __name__ == "__main__":
     srv.run("stdio")

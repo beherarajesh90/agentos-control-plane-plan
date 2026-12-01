@@ -23,6 +23,7 @@ from agentos.runtime.tools import Tool, ToolError, ToolRegistry
 MAX_OUTPUT_CHARS = 20_000
 # No underscores: a double underscore is the namespace separator.
 _NAME = re.compile(r"^[a-zA-Z0-9-]{1,24}$")
+_TOOL_NAME = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")  # Anthropic tool-name format
 
 
 @dataclass
@@ -80,8 +81,8 @@ class McpManager:
         server = _Server(task, stop)
         for t in listed:
             full = f"{name}__{t.name}"
-            if len(full) > 64:
-                continue  # provider tool-name limit
+            if not _TOOL_NAME.match(full):
+                continue  # one invalid third-party name would make the whole provider request fail
             self.registry.register(
                 Tool(full, t.description or "", self._caller(client, t.name), dict(t.input_schema))
             )

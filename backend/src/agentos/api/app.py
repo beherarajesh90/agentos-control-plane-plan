@@ -18,7 +18,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.responses import PlainTextResponse, StreamingResponse
 
@@ -28,9 +28,13 @@ from agentos.events.store import EventStore
 from agentos.mcp.manager import McpManager
 from agentos.mcp.server import build_platform_server
 from agentos.mcp.vault import McpServerConfigs, McpServerRow, Vault, build_target
-from agentos.runtime.runner import AgentRunner
+from agentos.llm.pricing import PRICING
+from agentos.llm.providers import AnthropicProvider
+from agentos.runtime.runner import AgentConfig, AgentRunner
 from agentos.runtime.tools import ToolRegistry
 
+DEMO_TENANT = "demo"  # public, scripted agent only
+PRIVATE_TENANT = "private"  # admin-authenticated runs with real models and MCP tools
 HEARTBEAT_SECONDS = 15
 MAX_CONCURRENT_RUNS = int(os.environ.get("MAX_CONCURRENT_RUNS", "5"))
 RATE_LIMIT_PER_MIN = int(os.environ.get("RATE_LIMIT_PER_MIN", "10"))
@@ -69,6 +73,31 @@ class McpServerIn(BaseModel):
     env: dict[str, str] = Field(default_factory=dict)  # values may use ${secret:NAME}
 
 
+class AgentSpec(BaseModel):
+    """Caller-supplied agent definition for admin runs. Every limit is capped server-side."""
+
+    name: str = Field(pattern=r"^[a-zA-Z0-9-]{1,32}$")
+    instructions: str = Field(max_length=4000)
+    model: str = Field(max_length=64)
+    tools: list[str] = Field(min_length=1, max_length=32)  # exact names or globs, e.g. fs__read_*
+    max_steps: int = Field(default=10, ge=1, le=30)
+    max_total_tokens: int = Field(default=100_000, ge=1000, le=200_000)
+    max_cost_usd: float = Field(default=0.25, gt=0, le=1.0)
+    max_tokens: int = Field(default=2048, ge=64, le=4096)
+
+    @field_validator("tools")
+    @classmethod
+    def _no_wildcard_all(cls, v: list[str]) -> list[str]:
+        if any(t.strip() in {"*", ""} or len(t) > 64 for t in v):
+            raise ValueError("grant specific tools; bare '*' is not allowed")
+        return v
+
+
+class AdminRun(BaseModel):
+    goal: str = Field(min_length=1, max_length=2000)
+    agent: AgentSpec
+
+
 class SecretIn(BaseModel):
     value: str = Field(min_length=1, max_length=8192)
 
@@ -97,19 +126,44 @@ def create_app(store: EventStore | None = None) -> FastAPI:
             vault = Vault(store)
         return vault
 
-    def runner() -> AgentRunner:
-        # Demo provider until real providers are configured per agent (phase 3+).
-        return AgentRunner(store, DemoProvider(), demo_tools())
+    run_tenants: dict[str, str] = {}  # tenant of runs started in this process (before first event)
 
-    def launch(run_id: str, goal: str | None = None) -> None:
-        task = asyncio.create_task(
-            runner().run(run_id, goal, DEMO_AGENT if goal is not None else None)
-        )
+    def runner_for(tenant: str) -> AgentRunner:
+        if tenant == DEMO_TENANT:
+            # Public runs: scripted provider and demo tools only. Never the admin registry.
+            return AgentRunner(store, DemoProvider(), demo_tools(), tenant_id=DEMO_TENANT)
+        if tenant == PRIVATE_TENANT:
+            return AgentRunner(
+                store,
+                AnthropicProvider(),
+                registry,
+                PRICING,
+                tenant_id=PRIVATE_TENANT,
+                strict_pricing=True,  # cost budgets must never be a silent no-op
+            )
+        raise ValueError(f"unknown tenant: {tenant}")
+
+    def launch(
+        run_id: str, tenant: str, goal: str | None = None, config: AgentConfig | None = None
+    ) -> None:
+        run_tenants[run_id] = tenant
+        task = asyncio.create_task(runner_for(tenant).run(run_id, goal, config))
         tasks[run_id] = task
-        task.add_done_callback(lambda _t, rid=run_id: tasks.pop(rid, None))
 
-    def start_goal(goal: str, client: str) -> str:
-        """Admission control shared by REST and MCP entry points."""
+        def done(_t: asyncio.Task, rid: str = run_id) -> None:
+            tasks.pop(rid, None)
+            run_tenants.pop(rid, None)
+
+        task.add_done_callback(done)
+
+    async def tenant_of(run_id: str) -> str | None:
+        if run_id in run_tenants:
+            return run_tenants[run_id]
+        events = await store.read(run_id)
+        return events[0].tenant_id if events else None
+
+    def admit(client: str) -> None:
+        """Admission control (rate and concurrency) shared by every run entry point."""
         now = time.monotonic()
         window = starts[client]
         while window and now - window[0] > 60:
@@ -119,8 +173,12 @@ def create_app(store: EventStore | None = None) -> FastAPI:
         if len(tasks) >= MAX_CONCURRENT_RUNS:
             raise HTTPException(429, "too many concurrent runs")
         window.append(now)
+
+    def start_goal(goal: str, client: str) -> str:
+        """Public/MCP entry point: demo agent in the demo tenant."""
+        admit(client)
         run_id = uuid.uuid4().hex[:12]
-        launch(run_id, goal)
+        launch(run_id, DEMO_TENANT, goal, DEMO_AGENT)
         return run_id
 
     def mcp_launch(goal: str) -> str:
@@ -172,7 +230,11 @@ def create_app(store: EventStore | None = None) -> FastAPI:
                     pass
         # Resume runs interrupted by a restart. Single-instance only until leases exist.
         for run_id in await store.unfinished_runs():
-            launch(run_id)
+            tenant = await tenant_of(run_id)
+            if tenant == DEMO_TENANT:
+                launch(run_id, DEMO_TENANT)
+            elif tenant == PRIVATE_TENANT and os.environ.get("ADMIN_TOKEN"):
+                launch(run_id, PRIVATE_TENANT)  # needs ANTHROPIC_API_KEY; fails the run if missing
         yield
         running = list(tasks.values())
         for task in running:
@@ -242,25 +304,59 @@ def create_app(store: EventStore | None = None) -> FastAPI:
         run_id = start_goal(body.goal, client)
         return {"run_id": run_id}
 
+    async def require_tenant(run_id: str, tenant: str) -> None:
+        """404 (not 403) when a run belongs to another tenant, so ids cannot be probed."""
+        if await tenant_of(run_id) != tenant:
+            raise HTTPException(404, "run not found")
+
+    @app.post("/admin/runs", status_code=202, dependencies=[Depends(admin)])
+    async def start_private_run(body: AdminRun, request: Request) -> dict[str, str]:
+        if not os.environ.get("ANTHROPIC_API_KEY"):
+            raise HTTPException(503, "ANTHROPIC_API_KEY is not configured")
+        spec = body.agent
+        if spec.model not in PRICING:
+            raise HTTPException(422, f"model has no pricing entry: {spec.model}")
+        if not registry.resolve(spec.tools):
+            raise HTTPException(422, "tool allowlist matches no connected tools")
+        client = request.client.host if request.client else "unknown"
+        admit(client)
+        run_id = uuid.uuid4().hex[:12]
+        launch(run_id, PRIVATE_TENANT, body.goal, AgentConfig(**spec.model_dump()))
+        return {"run_id": run_id}
+
+    @app.get("/admin/runs", dependencies=[Depends(admin)])
+    async def list_private_runs() -> list[dict]:
+        return await store.list_runs(PRIVATE_TENANT)
+
+    @app.get("/admin/runs/{run_id}/events", dependencies=[Depends(admin)])
+    async def private_events(run_id: str, after_seq: int = 0) -> list[dict]:
+        await require_tenant(run_id, PRIVATE_TENANT)
+        return [e.model_dump(mode="json") for e in await store.read(run_id, after_seq)]
+
+    @app.get("/admin/runs/{run_id}/stream", dependencies=[Depends(admin)])
+    async def private_stream(run_id: str, request: Request, after_seq: int = 0):
+        await require_tenant(run_id, PRIVATE_TENANT)
+        return sse(run_id, request, after_seq)
+
     @app.get("/runs")
     async def list_runs() -> list[dict]:
-        return await store.list_runs()
+        return await store.list_runs(DEMO_TENANT)
 
     @app.get("/runs/{run_id}/events")
     async def events(run_id: str, after_seq: int = 0) -> list[dict]:
-        evs = await store.read(run_id, after_seq)
-        if not evs and after_seq == 0 and run_id not in tasks:
-            raise HTTPException(404, "run not found")
-        return [e.model_dump(mode="json") for e in evs]
+        await require_tenant(run_id, DEMO_TENANT)
+        return [e.model_dump(mode="json") for e in await store.read(run_id, after_seq)]
 
     @app.get("/runs/{run_id}/stream")
-    async def stream(run_id: str, request: Request, after_seq: int = 0) -> StreamingResponse:
+    async def stream(run_id: str, request: Request, after_seq: int = 0):
+        await require_tenant(run_id, DEMO_TENANT)
+        return sse(run_id, request, after_seq)
+
+    def sse(run_id: str, request: Request, after_seq: int) -> StreamingResponse:
         # EventSource reconnects send Last-Event-ID; resume from there.
         last_id = request.headers.get("last-event-id")
         if last_id and last_id.isdigit():
             after_seq = max(after_seq, int(last_id))
-        if run_id not in tasks and not await store.read(run_id, 0):
-            raise HTTPException(404, "run not found")
 
         async def gen():
             it = store.subscribe(run_id, after_seq).__aiter__()

@@ -126,11 +126,17 @@ class AgentRunner:
         provider: LLMProvider,
         tools: ToolRegistry,
         pricing: dict[str, Pricing] | None = None,
+        *,
+        tenant_id: str = "default",
+        strict_pricing: bool = False,
     ) -> None:
         self.store = store
         self.provider = provider
         self.tools = tools
         self.pricing = pricing or {}
+        self.tenant_id = tenant_id
+        # strict: a model without a price entry cannot run, so cost budgets can never be a no-op.
+        self.strict_pricing = strict_pricing
 
     async def run(
         self, run_id: str, goal: str | None = None, config: AgentConfig | None = None
@@ -144,6 +150,7 @@ class AgentRunner:
                 run_id,
                 EventType.RUN_STARTED,
                 {"goal": goal, "agent": config.model_dump()},
+                tenant_id=self.tenant_id,
                 agent_id=config.name,
             )
             events = await self.store.read(run_id)
@@ -156,7 +163,9 @@ class AgentRunner:
         self, run_id: str, state: RunState, type: EventType, payload: dict[str, Any], **kw: Any
     ) -> Event:
         assert state.config is not None
-        return await self.store.append(run_id, type, payload, agent_id=state.config.name, **kw)
+        return await self.store.append(
+            run_id, type, payload, tenant_id=self.tenant_id, agent_id=state.config.name, **kw
+        )
 
     async def _fail(self, run_id: str, state: RunState, reason: str, kind: EventType | None = None):
         if kind:
@@ -226,6 +235,8 @@ class AgentRunner:
     async def _loop(self, run_id: str, state: RunState) -> RunState:
         cfg = state.config
         assert cfg is not None
+        if self.strict_pricing and cfg.model not in self.pricing:
+            return await self._fail(run_id, state, f"no pricing configured for model {cfg.model}")
         failed = await self._execute_pending(run_id, state)
         if failed:
             return failed
@@ -255,7 +266,8 @@ class AgentRunner:
                 response = await self.provider.complete(request)
             except Exception as exc:
                 return await self._fail(run_id, state, f"llm error: {type(exc).__name__}: {exc}")
-            cost = cost_usd(response.usage, self.pricing.get(response.model))
+            # Key on the requested model: response.model may be a different variant string.
+            cost = cost_usd(response.usage, self.pricing.get(cfg.model))
             llm_event = await self._emit(
                 run_id,
                 state,

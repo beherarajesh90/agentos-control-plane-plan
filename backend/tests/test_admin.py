@@ -44,7 +44,7 @@ async def test_admin_requires_valid_token(client):
 async def test_add_stdio_server_lists_and_removes(client):
     r = await client.post("/admin/mcp/servers", json=echo_config(), headers=AUTH)
     assert r.status_code == 201, r.text
-    assert set(r.json()["tools"]) == {"echo__shout", "echo__whoami"}
+    assert set(r.json()["tools"]) == {"echo__shout", "echo__whoami", "echo__leak"}
     assert (await client.get("/admin/mcp/servers", headers=AUTH)).json().keys() == {"echo"}
     assert (await client.post("/admin/mcp/servers", json=echo_config(), headers=AUTH)).status_code == 409
     assert (await client.delete("/admin/mcp/servers/echo", headers=AUTH)).status_code == 204

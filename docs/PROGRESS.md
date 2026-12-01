@@ -83,3 +83,11 @@ Cloud deploy (Oracle VM, Terraform, CI/CD, domain) is postponed until later. Bui
 - Remaining phase 3: Connections page (UI), HTTP MCP auth headers, advisor review.
 - Done: Connections page (`/connections`): admin token gate (sessionStorage), MCP server list/add/remove, secrets (write-only). Verified in browser against live API with the real filesystem MCP server (16 tools). Screenshot `docs/connections-v1.png`. Run API with `ADMIN_TOKEN=devtoken` for local use.
 - Phase 3 left: HTTP MCP auth headers; advisor review (requested by user after each task).
+
+## Advisor review after phase 3 plumbing (done)
+- Tenancy: `AgentRunner(tenant_id=...)`; public routes serve only tenant `demo`; admin routes (`/admin/runs`, `/admin/runs/{id}/events|stream`) serve only `private`; cross-tenant access returns 404. Bug found by tests: `RunStarted` was written under the default tenant; fixed.
+- `POST /admin/runs`: validated `AgentSpec` (caps on steps/tokens/cost, bare `*` rejected, allowlist must match connected tools, model must have pricing), real `AnthropicProvider`, admin MCP registry, strict pricing (unpriced model fails the run). Needs `ANTHROPIC_API_KEY`. Pricing in `llm/pricing.py` (from claude-api skill, 2026-11-03: opus-5-5 $4/$20, sonnet-5-5 $2/$10, haiku-5-5 $0.10/$0.50 per MTok).
+- Cost lookup keys on the requested model. MCP tool names validated against `^[a-zA-Z0-9_-]{1,64}$`. SDK stdio env isolation verified by test (subprocess sees none of ADMIN_TOKEN, VAULT_KEY, ANTHROPIC_API_KEY unless set via vault refs).
+- Startup resume sweep picks the runner by tenant.
+- Still open (advisor should-fix): dead MCP connection detection and UI status, store `npx` and resolve with `shutil.which`, pin MCP package versions in docs, LLMCalled tool-spec snapshot, loop-detection double-count test, dashboard fetch-based SSE for private runs.
+- BLOCKED on user: `ANTHROPIC_API_KEY` (with a spend limit) for the live slice (real agent reads `.scratch/note.txt` through the filesystem MCP server on the dashboard). Optional GitHub token for the GitHub MCP server.

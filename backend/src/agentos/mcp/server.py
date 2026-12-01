@@ -27,9 +27,10 @@ def build_platform_server(store: EventStore, launch: Callable[[str], str]) -> MC
     @srv.tool()
     async def list_runs() -> list[dict[str, Any]]:
         """List recent runs with event counts."""
+        runs = [r for t in ("demo", "private") for r in await store.list_runs(t)]
         return [
             {"run_id": r["run_id"], "events": r["events"], "started_at": str(r["started_at"])}
-            for r in await store.list_runs()
+            for r in sorted(runs, key=lambda r: r["started_at"], reverse=True)
         ]
 
     @srv.tool()
