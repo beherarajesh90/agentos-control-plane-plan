@@ -139,3 +139,10 @@ Saved as `docs/PHASE4-DESIGN.md`: parent/child runs, parking via rebuild(), appr
 - Dashboard: approval events render in the timeline; "awaiting approval" badge. Inbox UI is S5.
 - Docs updated: README, ARCHITECTURE (section 4a), SPEC.
 - NEXT: S3 cancel + cascade; S4 audit; S5 approvals inbox UI; then S6 delegation.
+
+## Phase 4 S2 hardening + S3 (cancel) DONE
+- Advisor fixes: `pending_approvals` excludes runs that already ended and pages by cursor; pass 2 skips calls already answered in pass 1; a decision is answered from the log first (identical repeat 200 even after the run ended, expired always 410).
+- LIVE verified with a real model through OpenRouter and the real filesystem MCP server: `fs__write_file` (not read-only) parked under the default policy; approve wrote `approved.txt` with exactly one `ToolCalled`; reject made the model report it plainly, no file written.
+- S3: `POST /admin/runs/{id}/cancel` (private tenant only, 404 otherwise, 409 if already ended). `RunSupervisor.cancel` appends `RunCancelled` first (so in-flight appends are refused), then cancels the task, and cascades to unfinished descendants (`<root>.<suffix>`), leaving finished children alone. Works on a log that cannot be folded. SSE closes on `RunCancelled`. Cancelled runs leave no pending approvals.
+- 126 tests pass on SQLite and Postgres.
+- NEXT: S4 audit view, S5 approvals inbox UI and cancel button, S6 delegation.

@@ -335,6 +335,8 @@ class AgentRunner:
 
         # Pass 2: execute in model order; a pending approval stops the pass.
         for call in calls:
+            if call.id in state.results:
+                continue  # already answered in pass 1 (e.g. over the pending cap)
             appr = state.approvals.get(call.id)
             if call.id in state.started_gated:
                 # Execution began but no result was recorded: the process died mid-call. Never

@@ -154,6 +154,17 @@ class EventStore:
             queue.put_nowait(event)
         return event
 
+    async def tree_run_ids(self, tenant_id: str, root: str) -> list[str]:
+        """Descendant run ids of `root` (children are `<root>.<suffix>`), oldest first."""
+        async with self._session() as session:
+            rows = await session.execute(
+                select(EventRow.run_id, func.min(EventRow.id))
+                .where(EventRow.tenant_id == tenant_id, EventRow.run_id.like(f"{root}.%"))
+                .group_by(EventRow.run_id)
+                .order_by(func.min(EventRow.id))
+            )
+            return [r for r, _ in rows.all()]
+
     async def get_event(self, event_id: str) -> Event | None:
         async with self._session() as session:
             row = (

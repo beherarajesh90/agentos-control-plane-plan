@@ -296,3 +296,26 @@ async def test_rebuild_equals_live_after_denials_and_rejections(store):
     provider = ScriptedProvider([llm([call("c1", "peek", n=1)]), llm(text="done")])
     live = await AgentRunner(store, provider, w.reg).run("r", "go", cfg(deny))
     assert rebuild(await store.read("r")).messages == live.messages
+
+
+async def test_over_cap_first_call_is_answered_once_and_never_executed(store, monkeypatch):
+    import agentos.runtime.runner as runner_module
+
+    monkeypatch.setattr(runner_module, "MAX_PENDING", 0)  # even the first gated call overflows
+    w = World()
+    provider = ScriptedProvider([llm([call("c1", "send", to="a")]), llm(text="done")])
+    final = await AgentRunner(store, provider, w.reg).run("r", "go", cfg())
+    assert final.finished and w.sent == []
+    evs = await store.read("r")
+    assert [e.type for e in evs].count(E.TOOL_RESULT) == 1 and E.TOOL_CALLED not in [e.type for e in evs]
+
+
+async def test_pending_list_excludes_runs_that_have_ended(store):
+    from agentos.governance.approvals import pending_approvals
+
+    w = World()
+    provider = ScriptedProvider([llm([call("c1", "send", to="a")])])
+    await AgentRunner(store, provider, w.reg).run("r", "go", cfg(), )
+    assert len(await pending_approvals(store, "default")) == 1
+    await store.append("r", E.RUN_CANCELLED, {"by": "admin"})
+    assert await pending_approvals(store, "default") == []

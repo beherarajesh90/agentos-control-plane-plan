@@ -15,8 +15,9 @@ import asyncio
 import logging
 from collections.abc import Callable
 
+from agentos.events.schema import TERMINAL_EVENTS, EventType
 from agentos.events.store import EventStore, RunClosed
-from agentos.runtime.runner import AgentConfig, AgentRunner
+from agentos.runtime.runner import AgentConfig, AgentRunner, rebuild
 
 log = logging.getLogger("agentos.supervisor")
 
@@ -103,6 +104,45 @@ class RunSupervisor:
                 self.ensure_running(run_id, events[0].tenant_id, model=model)
             except Exception:  # e.g. missing provider key: leave the run for a later start
                 log.exception("could not resume %s", run_id)
+
+    async def cancel(
+        self, run_id: str, tenant: str, *, by: str, reason: str | None = None
+    ) -> list[str]:
+        """User cancel: end the run and every unfinished descendant. Returns the cancelled ids.
+
+        The terminal event is appended first, so any append still in flight from the runner is
+        refused (`RunClosed`) and nothing can follow `RunCancelled`; the task is cancelled after.
+        """
+        cancelled: list[str] = []
+        for rid in [run_id, *await self.store.tree_run_ids(tenant, run_id)]:
+            events = await self.store.read(rid)
+            if not events or events[-1].type in TERMINAL_EVENTS:
+                continue
+            try:
+                state = rebuild(events)
+                cost, tokens = state.total_cost_usd, state.total_tokens
+            except Exception:  # cancelling must always work, even on a log we cannot fold
+                cost, tokens = 0.0, 0
+            try:
+                await self.store.append(
+                    rid,
+                    EventType.RUN_CANCELLED,
+                    {
+                        "by": by,
+                        "reason": reason if rid == run_id else "parent cancelled",
+                        "total_cost_usd": cost,
+                        "total_tokens": tokens,
+                    },
+                    tenant_id=tenant,
+                    agent_id=events[0].agent_id,
+                )
+            except RunClosed:
+                continue  # finished underneath us
+            cancelled.append(rid)
+            task = self.active.get(rid)
+            if task is not None:
+                task.cancel()
+        return cancelled
 
     async def shutdown(self) -> None:
         running = list(self.active.values())

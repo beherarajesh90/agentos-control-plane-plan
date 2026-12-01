@@ -213,7 +213,7 @@ async def test_expired_request_is_rejected_by_the_sweeper_and_the_run_resumes(st
             rej = await wait_for(c, run_id, "ApprovalRejected")
             assert rej["payload"]["decided_by"] == "system" and rej["payload"]["reason"] == "expired"
             assert count(await events(c, run_id), "ToolCalled") == 0
-            assert (await decide(c, req["event_id"])).status_code == 409  # already rejected
+            assert (await decide(c, req["event_id"])).status_code == 410  # one expired state
 
 
 async def test_late_approval_returns_410_and_records_the_system_rejection(store, monkeypatch):

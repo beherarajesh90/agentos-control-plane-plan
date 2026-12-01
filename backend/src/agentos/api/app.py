@@ -27,7 +27,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from starlette.responses import PlainTextResponse, StreamingResponse
 
 from agentos.demo import DEMO_AGENT, DemoProvider, demo_tools
-from agentos.events.schema import TERMINAL_EVENTS, EventType
+from agentos.events.schema import TERMINAL_EVENTS, Event, EventType
 from agentos.events.store import Conflict, EventStore, RunClosed
 from agentos.mcp.manager import McpManager
 from agentos.mcp.server import build_platform_server
@@ -37,6 +37,7 @@ from agentos.governance.approvals import (
     Expired,
     Policy,
     decision_guard,
+    find_decision,
     pending_approvals,
 )
 from agentos.llm.openai_compat import OpenAICompatProvider
@@ -113,6 +114,10 @@ class AgentSpec(BaseModel):
 class AdminRun(BaseModel):
     goal: str = Field(min_length=1, max_length=2000)
     agent: AgentSpec
+
+
+class CancelIn(BaseModel):
+    reason: str | None = Field(default=None, max_length=500)
 
 
 class DecisionIn(BaseModel):
@@ -409,6 +414,20 @@ def create_app(
         else:
             payload["reason"] = body.reason or "rejected by reviewer"
         expires = datetime.fromisoformat(req.payload["expires_at"])
+
+        def answer_for_existing(done: Event) -> dict:
+            """A decision already exists: repeat it (idempotent), or explain the conflict."""
+            existing = "granted" if done.type is EventType.APPROVAL_GRANTED else "rejected"
+            if done.payload.get("reason") == "expired":
+                raise HTTPException(410, "approval expired")  # one expired state
+            if existing == ("granted" if grant else "rejected"):
+                return {"approval_id": approval_id, "status": existing}
+            raise HTTPException(409, f"already {existing}")
+
+        # Decided already (even if the run has since ended): answer from the log.
+        prior = find_decision(await store.read(req.run_id), approval_id)
+        if prior is not None:
+            return answer_for_existing(prior)
         try:
             await store.append(
                 req.run_id,
@@ -420,16 +439,26 @@ def create_app(
             )
         except RunClosed as exc:
             raise HTTPException(409, "run already ended") from exc
-        except AlreadyDecided as done:
-            existing = "granted" if done.decision.type is EventType.APPROVAL_GRANTED else "rejected"
-            if existing == ("granted" if grant else "rejected"):
-                return {"approval_id": approval_id, "status": existing}  # idempotent repeat
-            raise HTTPException(409, f"already {existing}") from done
+        except AlreadyDecided as done:  # lost a race to a concurrent decision
+            return answer_for_existing(done.decision)
         except Expired as exc:
             await expire_pending()  # record the system rejection and wake the run
             raise HTTPException(410, "approval expired") from exc
         sup.ensure_running(req.run_id, PRIVATE_TENANT)
         return {"approval_id": approval_id, "status": "granted" if grant else "rejected"}
+
+    @app.post("/admin/runs/{run_id}/cancel", status_code=202, dependencies=[Depends(admin)])
+    async def cancel_run(run_id: str, body: CancelIn | None = None) -> dict:
+        await require_tenant(run_id, PRIVATE_TENANT)
+        last = await store.last_event(run_id)
+        if last is not None and last.type in TERMINAL_EVENTS:
+            raise HTTPException(409, "run already ended")
+        cancelled = await sup.cancel(
+            run_id, PRIVATE_TENANT, by="admin", reason=body.reason if body else None
+        )
+        if not cancelled:
+            raise HTTPException(409, "run already ended")
+        return {"cancelled": cancelled}
 
     @app.get("/admin/runs", dependencies=[Depends(admin)])
     async def list_private_runs() -> list[dict]:

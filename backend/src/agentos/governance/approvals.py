@@ -16,7 +16,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from agentos.events.schema import Event, EventType
+from agentos.events.schema import TERMINAL_EVENTS, Event, EventType
 from agentos.events.store import Conflict, EventStore
 from agentos.runtime.tools import ToolMeta
 
@@ -96,16 +96,36 @@ def decision_guard(
     return guard
 
 
+_PAGE = 1000
+
+
 async def pending_approvals(store: EventStore, tenant: str) -> list[Event]:
-    """ApprovalRequested events with no decision yet (a query over the log, no projection)."""
-    rows = await store.query(
-        tenant,
-        types=[
-            EventType.APPROVAL_REQUESTED,
-            EventType.APPROVAL_GRANTED,
-            EventType.APPROVAL_REJECTED,
-        ],
-        limit=10_000,
-    )
-    decided = {e.payload.get("approval_id") for _, e in rows if e.type is not EventType.APPROVAL_REQUESTED}
-    return [e for _, e in rows if e.type is EventType.APPROVAL_REQUESTED and e.event_id not in decided]
+    """ApprovalRequested events still awaiting a human (a query over the log, no projection).
+
+    Requests whose run already ended are excluded: they can never be decided (the store
+    refuses appends after a terminal event), so listing them would only mislead the inbox and
+    make the sweeper retry forever.
+    """
+    types = [
+        EventType.APPROVAL_REQUESTED,
+        EventType.APPROVAL_GRANTED,
+        EventType.APPROVAL_REJECTED,
+        *TERMINAL_EVENTS,
+    ]
+    requests: list[Event] = []
+    decided: set[str] = set()
+    closed: set[str] = set()
+    cursor = 0
+    while True:  # page by the global row id so nothing is silently dropped past a limit
+        rows = await store.query(tenant, types=types, after_id=cursor, limit=_PAGE)
+        for row_id, e in rows:
+            cursor = row_id
+            if e.type is EventType.APPROVAL_REQUESTED:
+                requests.append(e)
+            elif e.type in TERMINAL_EVENTS:
+                closed.add(e.run_id)
+            else:
+                decided.add(e.payload.get("approval_id"))
+        if len(rows) < _PAGE:
+            break
+    return [e for e in requests if e.event_id not in decided and e.run_id not in closed]
