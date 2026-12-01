@@ -1,5 +1,7 @@
 # AgentOS progress log
 
+Project docs: [README](../README.md), [ARCHITECTURE](ARCHITECTURE.md), [TECH-STACK](TECH-STACK.md), [SPEC](SPEC.md). Keep them in sync with this log when design changes.
+
 Source of truth for build state. Update after every meaningful step. Full plan: `C:\Users\Beher\.claude\plans\lets-plan-the-project-inherited-falcon-of-ec331c91-3c28-4817-9c23-1f7769eeb0f5.md`
 
 ## Goal
@@ -40,7 +42,8 @@ Open, self-hosted, vendor-neutral control plane for AI agent teams: live dashboa
 - UI libs to explore next: 21st.dev registry (via shadcn CLI), Magic UI, Aceternity UI, React Bits, Vercel AI Elements (verify existence), Tremor/visx for charts.
 
 ## Design decisions log
-- Postgres in compose uses host port **5433** (a local Postgres already owns 5432). Run tests on it with `TEST_DATABASE_URL=postgresql+asyncpg://agentos:agentos@localhost:5433/agentos`. Docker CLI lives at `C:\Program Files\Docker\Dockeresourcesin` (add to PATH).
+- Postgres in compose uses host port **5433** (a local Postgres already owns 5432). Run tests on it with `TEST_DATABASE_URL=postgresql+asyncpg://agentos:agentos@localhost:5433/agentos`. Docker CLI lives at `C:\Program Files\Docker\Docker
+esourcesin` (add to PATH).
 - Public API safety (moved from phase 9 to phase 2): `POST /runs` takes only `goal` (max 500 chars); callers cannot supply agent config; demo agent only; per-client rate limit (10/min) and max concurrent runs (5), both env-configurable.
 - SSE: 15s heartbeat comment, `Last-Event-ID` resume, 404 for unknown runs; client relies on EventSource auto-reconnect.
 - Pub/sub is in-process. v1 keeps runs inside the API process. When API and workers split, use Postgres LISTEN/NOTIFY (no Redis needed for this).
