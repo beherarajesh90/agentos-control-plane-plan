@@ -8,6 +8,7 @@ Public-safety rules (this API is internet-facing):
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import secrets
@@ -20,7 +21,7 @@ from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 
 import jsonschema
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
 from mcp.server.transport_security import TransportSecuritySettings
@@ -47,6 +48,22 @@ from agentos.orchestrator.supervisor import RunSupervisor
 from agentos.runtime.runner import AgentConfig, AgentRunner
 from agentos.runtime.tools import ToolRegistry
 
+AUDIT_DEFAULT_TYPES = [
+    EventType.TOOL_CALLED,
+    EventType.TOOL_RESULT,
+    EventType.APPROVAL_REQUESTED,
+    EventType.APPROVAL_GRANTED,
+    EventType.APPROVAL_REJECTED,
+    EventType.TASK_ASSIGNED,
+    EventType.TASK_COMPLETED,
+    EventType.MESSAGE_SENT,
+    EventType.BUDGET_EXCEEDED,
+    EventType.LOOP_DETECTED,
+    EventType.RUN_STARTED,
+    EventType.RUN_COMPLETED,
+    EventType.RUN_FAILED,
+    EventType.RUN_CANCELLED,
+]
 DEMO_TENANT = "demo"  # public, scripted agent only
 PRIVATE_TENANT = "private"  # admin-authenticated runs with real models and MCP tools
 HEARTBEAT_SECONDS = 15
@@ -446,6 +463,75 @@ def create_app(
             raise HTTPException(410, "approval expired") from exc
         sup.ensure_running(req.run_id, PRIVATE_TENANT)
         return {"approval_id": approval_id, "status": "granted" if grant else "rejected"}
+
+    @app.get("/admin/approvals", dependencies=[Depends(admin)])
+    async def list_approvals(status: Literal["pending"] = "pending") -> list[dict]:
+        """The inbox: approval requests still awaiting a human (a query over the log)."""
+        out = []
+        for e in await pending_approvals(store, PRIVATE_TENANT):
+            p = e.payload
+            out.append(
+                {
+                    "approval_id": e.event_id,
+                    "run_id": e.run_id,
+                    "root_run_id": e.run_id.split(".")[0],
+                    "agent": e.agent_id,
+                    "tool": p["call"]["name"],
+                    "arguments": p["call"]["arguments"],
+                    "policy": p["policy"],
+                    "recent_flags": p.get("context", {}).get("recent_flags", []),
+                    "requested_at": e.ts.isoformat(),
+                    "expires_at": p["expires_at"],
+                }
+            )
+        return out
+
+    @app.get("/admin/audit", dependencies=[Depends(admin)])
+    async def audit(
+        run_id: str | None = None,
+        types: str | None = None,
+        after_id: int = 0,
+        limit: int = Query(default=100, ge=1, le=500),
+        include_content: bool = False,
+        format: Literal["json", "jsonl"] = "json",
+    ):
+        """Who did what and why: a tenant-scoped query over events, optionally for one run tree.
+
+        Tool output is summarized (size, sha256, flags) unless include_content is set, so the
+        audit trail can be shared without leaking what the tools returned.
+        """
+        wanted = AUDIT_DEFAULT_TYPES
+        if types:
+            try:
+                wanted = [EventType(t) for t in types.split(",") if t]
+            except ValueError as exc:
+                raise HTTPException(422, f"unknown event type: {exc}") from exc
+        rows = await store.query(
+            PRIVATE_TENANT, types=wanted, run_prefix=run_id, after_id=after_id, limit=limit
+        )
+        items = []
+        for row_id, e in rows:
+            payload = dict(e.payload)
+            if e.type is EventType.TOOL_RESULT and not include_content:
+                text = str(payload.pop("content", ""))
+                payload["content_summary"] = {
+                    "size": len(text),
+                    "sha256": hashlib.sha256(text.encode()).hexdigest(),
+                }
+            items.append(
+                {
+                    "id": row_id,
+                    "ts": e.ts.isoformat(),
+                    "run_id": e.run_id,
+                    "agent": e.agent_id,
+                    "type": e.type.value,
+                    "payload": payload,
+                }
+            )
+        next_id = rows[-1][0] if len(rows) == limit else None
+        if format == "jsonl":
+            return PlainTextResponse("\n".join(json.dumps(i) for i in items))
+        return {"items": items, "next_after_id": next_id}
 
     @app.post("/admin/runs/{run_id}/cancel", status_code=202, dependencies=[Depends(admin)])
     async def cancel_run(run_id: str, body: CancelIn | None = None) -> dict:

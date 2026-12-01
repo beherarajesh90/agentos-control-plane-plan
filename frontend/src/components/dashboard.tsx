@@ -4,9 +4,11 @@ import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useState, useSyncExternalStore } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Activity, FileText, Lock, Plus } from "lucide-react";
+import { Activity, FilePen, FileText, Lock, Plus, Square } from "lucide-react";
 import { fetchRuns, startRun } from "@/lib/api";
-import { adminToken, listPrivateRuns, MODELS, startFileReaderRun } from "@/lib/admin-api";
+import {
+  adminToken, cancelRun, listApprovals, listPrivateRuns, MODELS, startFileReaderRun, startFileWriterRun,
+} from "@/lib/admin-api";
 import { useRunStream } from "@/hooks/use-run-stream";
 import { AgentGraph } from "@/components/agent-graph";
 import { EventTimeline } from "@/components/event-timeline";
@@ -36,6 +38,10 @@ export function Dashboard() {
     retry: false,
   });
   const { events, live } = useRunStream(selected, admin);
+  const approvals = useQuery({
+    queryKey: ["approvals"], queryFn: listApprovals, refetchInterval: 5000, retry: false, enabled: hasToken,
+  });
+  const pendingCount = approvals.data?.length ?? 0;
   const awaiting = live && events.at(-1)?.type === "ApprovalRequested";
 
   const onStarted = ({ run_id }: { run_id: string }) => {
@@ -44,6 +50,15 @@ export function Dashboard() {
   };
   const start = useMutation({
     mutationFn: () => (admin ? startFileReaderRun("Read note.txt and tell me what it says.", model) : startRun("What is 2 + 3?")),
+    onSuccess: onStarted,
+  });
+
+  const cancel = useMutation({
+    mutationFn: () => cancelRun(selected as string),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["runs", scope] }),
+  });
+  const startWriter = useMutation({
+    mutationFn: () => startFileWriterRun("Write the word approved into a file named approved.txt, then say it is done.", model),
     onSuccess: onStarted,
   });
 
@@ -59,12 +74,21 @@ export function Dashboard() {
             <p className="text-sm text-zinc-400">Open control plane for AI agent teams</p>
           </div>
           <div className="flex items-center gap-4">
+            <Link href="/approvals" className="flex items-center gap-1.5 text-sm text-zinc-400 hover:text-zinc-100">
+              Approvals {pendingCount > 0 && <Badge variant="destructive" className="px-1.5">{pendingCount}</Badge>}
+            </Link>
+            <Link href="/audit" className="text-sm text-zinc-400 hover:text-zinc-100">Audit</Link>
             <Link href="/connections" className="text-sm text-zinc-400 hover:text-zinc-100">Connections</Link>
             {admin && (
               <select aria-label="Model" value={model} onChange={(e) => setModel(e.target.value)}
                 className="rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-sm">
                 {MODELS.map((m) => <option key={m} value={m}>{m === "claude-haiku-5-5" ? `${m} (not yet verified live)` : m}</option>)}
               </select>
+            )}
+            {admin && (
+              <Button variant="outline" onClick={() => startWriter.mutate()} disabled={startWriter.isPending}>
+                <FilePen className="size-4" /> Run file writer
+              </Button>
             )}
             <Button onClick={() => start.mutate()} disabled={start.isPending}>
               {admin ? <FileText className="size-4" /> : <Plus className="size-4" />}
@@ -120,6 +144,11 @@ export function Dashboard() {
         <section className="flex min-h-0 flex-col">
           <div className="flex items-center justify-between px-4 py-3">
             <span className="text-xs font-medium uppercase tracking-wider text-zinc-500">Timeline</span>
+            {admin && selected && live && (
+              <Button size="xs" variant="outline" onClick={() => cancel.mutate()} disabled={cancel.isPending}>
+                <Square className="size-3" /> Cancel
+              </Button>
+            )}
             {selected && (
               <Badge variant={awaiting || live ? "default" : "secondary"}>
                 {awaiting ? "awaiting approval" : live ? "live" : "finished"}

@@ -58,7 +58,7 @@ flowchart LR
 | Platform MCP server | `mcp/server.py` | Exposes `start_run`, `list_runs`, `get_run` to other MCP clients |
 | Governance | `governance/` | Prompt-injection scanning and wrapping; approval policy (`classify`), decision guards, pending-approval queries |
 | Run supervisor | `orchestrator/supervisor.py` | One task per run, no lost wake-ups, resume after restart, clean shutdown |
-| API | `api/app.py` | Public, admin and MCP endpoints; admission control; tenancy checks; SSE |
+| API | `api/app.py` | Public, admin and MCP endpoints; admission control; tenancy checks; SSE; approval decisions, cancel, audit, inbox |
 | Dashboard | `frontend/` | Run list, agent graph, timeline, Connections page |
 
 ## 3. The event model
@@ -119,6 +119,10 @@ Failure paths that end a run with `RunFailed`: step, token or cost budget exceed
 Admin runs carry a `policy`. For each tool call the runner classifies it: an explicit `deny` rule wins, then `require`, then `allow`; with no matching rule a tool annotated read-only by its MCP server runs freely and anything else needs approval (fail closed). Explicit rules always beat server hints.
 
 A gated call emits `ApprovalRequested` (its event id is the approval id) and the run **parks**: the runner returns, the supervisor drops the task, and nothing is held in memory. A decision is an event (`ApprovalGranted` or `ApprovalRejected`) appended with a precondition ("no decision yet", and a grant must not be late) inside the store's per-run lock, so concurrent decisions record exactly one event. Recording a decision wakes the run; `rebuild()` folds the log and continues. Granted calls write `ToolCalled{approval_id}` immediately before executing, which gives at-most-once execution for gated tools: if the process dies mid-call, the next pass reports an "outcome unknown" error instead of running the tool again. Rejections, denials and unknown outcomes are shown to the model as plain platform text, not wrapped as untrusted tool output. Approvals expire (default 24 hours): a sweeper appends a system rejection and wakes the run. A repeated rejected or denied call counts toward loop detection. At most 10 approvals can wait per assistant turn.
+
+**Cancel.** `RunSupervisor.cancel` appends `RunCancelled` first (after it, the store refuses every append, so an in-flight step cannot write), then cancels the task, and cascades to unfinished descendants (child ids are `<parent>.<suffix>`). A shutdown, by contrast, appends nothing, so interrupted runs resume on the next start.
+
+**Audit and inbox are queries over the log**, not projections: `GET /admin/audit` pages by the global row id; the inbox lists `ApprovalRequested` events with no decision whose run has not ended.
 
 ## 5. Tenancy and access
 

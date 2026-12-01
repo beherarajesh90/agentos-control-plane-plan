@@ -2,7 +2,7 @@
 
 An open, self-hosted, vendor-neutral control plane for AI agent teams. Agents run durably, call tools through the Model Context Protocol (MCP), and every step they take is recorded as an event you can watch live, audit and replay.
 
-> Status: work in progress. Phases 1 to 3 are done; phase 4 is in progress: the approval gate (slices S0 to S2) works, multi-agent orchestration is next. See [docs/PROGRESS.md](docs/PROGRESS.md) for the live build log and [docs/PHASE4-DESIGN.md](docs/PHASE4-DESIGN.md) for the design.
+> Status: work in progress. Phases 1 to 3 are done; phase 4 is in progress: the approval gate, cancel, audit log and the approvals inbox (slices S0 to S5) work; multi-agent delegation is next. See [docs/PROGRESS.md](docs/PROGRESS.md) for the live build log and [docs/PHASE4-DESIGN.md](docs/PHASE4-DESIGN.md) for the design.
 
 ## Why this exists
 
@@ -18,7 +18,7 @@ Closed agent products (for example Grok Bot) are rented black boxes tied to one 
 | MCP server | AgentOS itself is an MCP server (`/mcp`): start runs and read status from other MCP clients |
 | Approvals | Fail-closed tool policy: un-annotated tools wait for a human; read-only tools run freely; rules allow, require or deny by glob. Parked runs hold no task and survive restarts; decisions are idempotent; gated tools run at most once; approvals expire |
 | Security | Tenant isolation (`demo` vs `private`), admin token, encrypted secret vault, prompt-injection wrapping of tool output, subprocess environment isolation, rate and concurrency limits |
-| Dashboard | Live run list, agent graph (React Flow), event timeline, Connections page for MCP servers and secrets, 3D hero (three.js) |
+| Dashboard | Live run list, agent graph (React Flow), event timeline, approvals inbox (edit and approve, reject, expiry countdown), audit log with JSONL export, run cancel, Connections page for MCP servers and secrets, 3D hero (three.js) |
 | API | REST plus Server-Sent Events with heartbeat and `Last-Event-ID` resume |
 
 ## Documentation
@@ -59,7 +59,8 @@ Try it:
 
 1. Open http://localhost:3000 and press **Start demo run**: a scripted agent calls a tool; watch the graph and timeline fill in live. No API key needed.
 2. Open **Connections**, enter the admin token, and connect an MCP server, for example the filesystem server: command `npx` (on Windows `npx.cmd`), args `-y @modelcontextprotocol/server-filesystem <a-folder>`.
-3. Back on the dashboard choose **Private**, pick a model (`openrouter/free` needs only an OpenRouter key) and press **Run file reader**.
+3. Back on the dashboard choose **Private**, pick a model (`openrouter/free` needs only an OpenRouter key) and press **Run file reader** (read-only tools run freely).
+4. Press **Run file writer**: the write tool is not read-only, so the run pauses. Open **Approvals**, edit the arguments if you like, and approve or reject; the run resumes. **Audit** shows every step.
 
 ## Tests
 

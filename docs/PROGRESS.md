@@ -146,3 +146,9 @@ Saved as `docs/PHASE4-DESIGN.md`: parent/child runs, parking via rebuild(), appr
 - S3: `POST /admin/runs/{id}/cancel` (private tenant only, 404 otherwise, 409 if already ended). `RunSupervisor.cancel` appends `RunCancelled` first (so in-flight appends are refused), then cancels the task, and cascades to unfinished descendants (`<root>.<suffix>`), leaving finished children alone. Works on a log that cannot be folded. SSE closes on `RunCancelled`. Cancelled runs leave no pending approvals.
 - 126 tests pass on SQLite and Postgres.
 - NEXT: S4 audit view, S5 approvals inbox UI and cancel button, S6 delegation.
+
+## Phase 4 S4 + S5 DONE (audit, inbox UI, cancel button)
+- Backend: `GET /admin/approvals` (inbox), `GET /admin/audit` (cursor paging, run-tree filter, type filter, content summarized by default, JSONL export, tenant isolation). 133 tests pass on SQLite and Postgres.
+- Frontend: `/approvals` inbox (edit and approve, reject with reason, expiry countdown, injection-flag warning, toast on new request, nav badge), `/audit` table with filter and JSONL download, shared `SiteHeader`, dashboard: Cancel button, "Run file writer" preset (gated), "awaiting approval" badge.
+- Verified LIVE in the browser with a real model: file writer run parked, inbox card appeared, Approve in the UI wrote `approved.txt` with one `ToolCalled`, audit page shows the approval events. Screenshots: `docs/parked-run.png`, `docs/approvals-inbox.png`, `docs/audit-log.png`.
+- NEXT: S6 delegation (roster, `delegate` tool, spawn/reconcile, escrow budgets, subset tool rule, cascade), S7 exit criterion, S8 planner, S9 task board/tree.

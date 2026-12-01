@@ -22,9 +22,9 @@ Non-goals for v1: full computer-use agents, a hosted multi-user SaaS, replacing 
 | FR-7 | Flag and wrap untrusted tool output | Done |
 | FR-8 | Expose the platform as an MCP server | Done |
 | FR-9 | Support Claude and OpenAI-compatible providers | Done (Claude not yet live-verified) |
-| FR-10 | Approval gates: pause a run on a risky tool call and resume after approve, reject or edit | Done (API); inbox UI pending (S5) |
+| FR-10 | Approval gates: pause a run on a risky tool call and resume after approve, reject or edit | Done (API and inbox UI) |
 | FR-11 | Multi-agent runs: planner, task graph, delegation, shared budgets | Phase 4 |
-| FR-12 | Audit view of who did what and why | Phase 4 |
+| FR-12 | Audit view of who did what and why | Done (API and UI; tamper-evident hash chain deferred to phase 9) |
 | FR-13 | Knowledge base (RAG) and agent memory | Phase 5 |
 | FR-14 | Agent packs: scout, writer with critic, developer, chief of staff, browser monitor | Phase 6 |
 | FR-15 | Plain-English agent builder with dry run and versioning | Phase 7 |
@@ -67,6 +67,9 @@ Base URL in development: `http://localhost:8000`. Admin routes need `Authorizati
 | `GET /admin/runs` | List private runs |
 | `GET /admin/runs/{id}/events` | Events of a private run |
 | `GET /admin/runs/{id}/stream` | SSE stream of a private run |
+| `GET /admin/approvals?status=pending` | The inbox: pending approval requests with tool, arguments, policy, injection flags and expiry; excludes runs that already ended |
+| `POST /admin/runs/{id}/cancel` `{reason?}` | Cancel a run and every unfinished child (202; 404 unknown or foreign; 409 already ended) |
+| `GET /admin/audit?run_id=&types=&after_id=&limit=&include_content=&format=json or jsonl` | Tenant-scoped audit query, cursor paged; tool output summarized (size, sha256, flags) unless `include_content=true`; `run_id` selects the run and its children |
 | `POST /admin/approvals/{approval_id}/decision` `{decision: approve or reject, arguments?, reason?}` | Decide a pending approval. 200 (also for an identical repeat), 404 unknown or foreign, 409 conflicting decision, run ended or tool unavailable for edits, 410 expired, 422 edited arguments fail the tool's schema |
 
 ### Platform MCP server
@@ -106,7 +109,7 @@ Error semantics: 401 bad token, 403 admin disabled, 404 unknown or foreign run, 
 | `ApprovalRequested` | A gated call is parked | `tool_call_id`, `turn_id`, `call`, `policy{action, rule, source}`, `expires_at`, `context.recent_flags` |
 | `ApprovalGranted` | A reviewer approves | `approval_id`, `decided_by`, `original_arguments`, `arguments` |
 | `ApprovalRejected` | A reviewer or the expiry sweeper rejects | `approval_id`, `decided_by` (admin or system), `reason` |
-| `RunCancelled` | Reserved (S3): terminal | |
+| `RunCancelled` | A user cancels (terminal; no event can follow) | `by`, `reason`, `total_cost_usd`, `total_tokens` |
 | `MessageSent`, `TaskAssigned`, `PlanCreated`, `TaskCompleted` | Reserved for delegation and planning (S6 to S8) | |
 
 ## 6. Configuration
@@ -132,7 +135,7 @@ Error semantics: 401 bad token, 403 admin disabled, 404 unknown or foreign run, 
 | 1 | Event store, provider layer, runner, tests | Done |
 | 2 | API, SSE, dashboard v1 (cloud deploy deferred) | Done |
 | 3 | MCP client and server, vault, tenancy, injection defense, Connections page, live verification | Done |
-| 4 | Approvals, multi-agent orchestration, budgets roll-up, audit view | In progress: S0 to S2 done (approvals end to end in the API); S3 onward next. Design in PHASE4-DESIGN.md |
+| 4 | Approvals, multi-agent orchestration, budgets roll-up, audit view | In progress: S0 to S5 done (approvals, cancel, audit, inbox UI); S6 delegation onward next. Design in PHASE4-DESIGN.md |
 | 5 | RAG (hybrid search, reranking, GraphRAG), memory | Planned |
 | 6 | Agent packs and browser agent | Planned |
 | 7 | Plain-English agent builder | Planned |
