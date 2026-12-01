@@ -84,7 +84,9 @@ class AgentSpec(BaseModel):
     max_steps: int = Field(default=10, ge=1, le=30)
     max_total_tokens: int = Field(default=100_000, ge=1000, le=200_000)
     max_cost_usd: float = Field(default=0.25, gt=0, le=1.0)
-    max_tokens: int = Field(default=2048, ge=64, le=4096)
+    # Includes thinking tokens on Claude models, so allow headroom (cost is still capped).
+    max_tokens: int = Field(default=4096, ge=64, le=16000)
+    effort: str | None = Field(default=None, pattern=r"^(low|medium|high)$")
 
     @field_validator("tools")
     @classmethod

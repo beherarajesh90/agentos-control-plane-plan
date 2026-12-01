@@ -14,7 +14,12 @@ from typing import Any
 from agentos.llm.base import LLMRequest, LLMResponse, Message, ToolCall, Usage
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1"
-_STOP = {"stop": "end_turn", "length": "max_tokens", "tool_calls": "tool_use"}
+_STOP = {
+    "stop": "end_turn",
+    "length": "max_tokens",
+    "tool_calls": "tool_use",
+    "content_filter": "refusal",
+}
 
 
 def to_openai_messages(system: str, messages: list[Message]) -> list[dict[str, Any]]:

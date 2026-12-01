@@ -11,6 +11,7 @@ Event payload contract:
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass, field
 from typing import Any
@@ -42,7 +43,8 @@ class AgentConfig(BaseModel):
     max_total_tokens: int = 200_000
     max_cost_usd: float = 1.0
     loop_threshold: int = 3  # identical tool call repeated this many times => loop
-    max_tokens: int = 2048
+    max_tokens: int = 4096  # includes thinking tokens on Claude models
+    effort: str | None = None  # Claude output_config.effort; None = model default
 
 
 @dataclass
@@ -58,6 +60,7 @@ class RunState:
     results: dict[str, ToolResultBlock] = field(default_factory=dict)  # current assistant turn
     pending_calls: list[ToolCall] = field(default_factory=list)  # calls lacking a result
     last_llm_event_id: str | None = None
+    tools_hash: str | None = None
     finished: bool = False
     failed: bool = False
     final_text: str = ""
@@ -94,8 +97,14 @@ def rebuild(events: list[Event]) -> RunState:
             state.total_tokens += resp.usage.total
             state.total_cost_usd += e.payload.get("cost_usd", 0.0)
             state.messages.append(
-                Message(role="assistant", text=resp.text, tool_calls=resp.tool_calls)
+                Message(
+                    role="assistant",
+                    text=resp.text,
+                    tool_calls=resp.tool_calls,
+                    provider_blocks=resp.provider_blocks,
+                )
             )
+            state.tools_hash = e.payload.get("request", {}).get("tools_hash", state.tools_hash)
             turn_calls[:] = resp.tool_calls
             state.last_llm_event_id = e.event_id
             state.final_text = resp.text
@@ -179,7 +188,10 @@ class AgentRunner:
         assert cfg is not None
         for call in state.pending_calls:
             sig = signature(call)
-            if state.call_signatures.count(sig) + 1 >= cfg.loop_threshold:
+            # A resumed call already announced (ToolCalled replayed in the log) is in the history
+            # once; only a brand-new call adds one occurrence.
+            occurrences = state.call_signatures.count(sig) + (0 if call.id in state.called_ids else 1)
+            if occurrences >= cfg.loop_threshold:
                 return await self._fail(
                     run_id, state, f"loop detected: {sig}", EventType.LOOP_DETECTED
                 )
@@ -261,6 +273,17 @@ class AgentRunner:
                 messages=state.messages,
                 tools=self.tools.specs(cfg.tools),
                 max_tokens=cfg.max_tokens,
+                effort=cfg.effort,
+            )
+            # Record what the model saw without bloating every event: hashes always, the tool
+            # schemas only when they change (MCP schemas drift over a run's lifetime).
+            specs_json = json.dumps([t.model_dump() for t in request.tools], sort_keys=True)
+            tools_hash = hashlib.sha256(specs_json.encode()).hexdigest()[:16]
+            system_hash = hashlib.sha256(request.system.encode()).hexdigest()[:16]
+            snapshot = (
+                {"tool_specs": [t.model_dump() for t in request.tools]}
+                if tools_hash != state.tools_hash
+                else {}
             )
             try:
                 response = await self.provider.complete(request)
@@ -278,19 +301,34 @@ class AgentRunner:
                         "n_messages": len(request.messages),
                         "tools": [t.name for t in request.tools],
                         "max_tokens": request.max_tokens,
-                        "temperature": request.temperature,
+                        "effort": request.effort,
+                        "system_hash": system_hash,
+                        "tools_hash": tools_hash,
+                        **snapshot,
                     },
                     "response": response.model_dump(),
                     "cost_usd": cost,
                 },
             )
             state.last_llm_event_id = llm_event.event_id
+            state.tools_hash = tools_hash
             state.total_tokens += response.usage.total
             state.total_cost_usd += cost
             state.final_text = response.text
             state.messages.append(
-                Message(role="assistant", text=response.text, tool_calls=response.tool_calls)
+                Message(
+                    role="assistant",
+                    text=response.text,
+                    tool_calls=response.tool_calls,
+                    provider_blocks=response.provider_blocks,
+                )
             )
+            if response.stop_reason == "refusal":
+                category = f" ({response.stop_category})" if response.stop_category else ""
+                return await self._fail(run_id, state, f"model refused{category}")
+            if response.stop_reason == "max_tokens":
+                # Truncated output (possibly a cut-off tool call) is a failure, not a success.
+                return await self._fail(run_id, state, f"max_tokens {request.max_tokens} reached")
             if not response.tool_calls:
                 await self._emit(
                     run_id, state, EventType.RUN_COMPLETED, {"text": response.text}

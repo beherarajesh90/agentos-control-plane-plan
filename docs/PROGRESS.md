@@ -97,3 +97,13 @@ Cloud deploy (Oracle VM, Terraform, CI/CD, domain) is postponed until later. Bui
 ## Phase 3 exit criterion MET (2026-12-01)
 Live slice verified in browser: a real model (`openrouter/free` via OpenRouter) ran as a private agent, called `fs__list_directory` then `fs__read_text_file` on the real filesystem MCP server, and answered "hello from agentos". 12 events, shown live on the dashboard (Private scope): graph + timeline. Screenshot: `docs/live-private-run.png`. API loads keys with `uvicorn ... --env-file ..\.env` (root `.env`, gitignored, has OPENROUTER_API_KEY; `ADMIN_TOKEN` set in the shell). Start: `$env:ADMIN_TOKEN="devtoken"; uv run uvicorn agentos.api.app:app --port 8000 --env-file ..\.env` from `backend/`.
 - UI nit: header "Connections" link overlaps the 3D hero canvas; fix layout.
+
+## Anthropic provider fixes (advisor review, 2026-12-01)
+- No sampling params sent for Claude (SDK 2.15 has no `temperature`); optional `effort` -> `output_config.effort`; `max_tokens` default 4096, cap 16000 (includes thinking).
+- Thinking blocks preserved: `LLMResponse.provider_blocks` / `Message.provider_blocks` stored in `LLMCalled`, replayed unchanged by `to_anthropic_message`, rebuilt from the log after restart. OpenAI-compat ignores them.
+- `refusal` -> RunFailed with category; `max_tokens` / `length` -> RunFailed (never a silent success); OpenAI `content_filter` -> refusal.
+- `LLMCalled.request` now has `system_hash`, `tools_hash`, and `tool_specs` snapshot only when the hash changes (closes the earlier deviation TODO).
+- Loop detection no longer double-counts a resumed tool call (test added).
+- 77 backend tests pass. **Anthropic path still unverified live** (no ANTHROPIC_API_KEY). Dropdown labels it. TODO when a key exists: add server-side `fallbacks` for Sonnet/Opus 5.5 per the skill (needs beta endpoint); Haiku 5.5 has none.
+- Should-fix still open: pin a specific `:free` OpenRouter model (router hops between models, hurts eval reproducibility); refuse or warn when a free model gets tools on servers holding real data (before phase 6); dead MCP connection status; `npx` via `shutil.which`; pin MCP package versions; header/Connections-link overlap with hero canvas.
+- NEXT: phase 4 (orchestration, task graphs, approvals, budgets). Design with the architect agent first.

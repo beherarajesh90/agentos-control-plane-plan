@@ -62,7 +62,7 @@ export function Dashboard() {
             {admin && (
               <select aria-label="Model" value={model} onChange={(e) => setModel(e.target.value)}
                 className="rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-sm">
-                {MODELS.map((m) => <option key={m} value={m}>{m}</option>)}
+                {MODELS.map((m) => <option key={m} value={m}>{m === "claude-haiku-5-5" ? `${m} (not yet verified live)` : m}</option>)}
               </select>
             )}
             <Button onClick={() => start.mutate()} disabled={start.isPending}>

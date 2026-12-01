@@ -32,6 +32,9 @@ class Message(BaseModel):
     text: str = ""
     tool_calls: list[ToolCall] = Field(default_factory=list)
     tool_results: list[ToolResultBlock] = Field(default_factory=list)
+    # Opaque provider content blocks (e.g. Anthropic thinking blocks with signatures) that must
+    # be replayed unchanged on later requests. Other providers ignore this.
+    provider_blocks: list[dict[str, Any]] | None = None
 
 
 class Usage(BaseModel):
@@ -48,8 +51,11 @@ class LLMRequest(BaseModel):
     system: str = ""
     messages: list[Message]
     tools: list[ToolSpec] = Field(default_factory=list)
-    max_tokens: int = 2048
+    max_tokens: int = 4096
+    # Used by providers that accept it. Claude models reject sampling parameters, so the
+    # Anthropic provider never sends it.
     temperature: float = 0.0
+    effort: str | None = None  # Anthropic output_config.effort: low|medium|high|xhigh|max
 
 
 class LLMResponse(BaseModel):
@@ -58,6 +64,8 @@ class LLMResponse(BaseModel):
     tool_calls: list[ToolCall] = Field(default_factory=list)
     usage: Usage = Field(default_factory=Usage)
     stop_reason: str = "end_turn"
+    stop_category: str | None = None  # refusal category when stop_reason == "refusal"
+    provider_blocks: list[dict[str, Any]] | None = None
 
 
 class LLMProvider(Protocol):
