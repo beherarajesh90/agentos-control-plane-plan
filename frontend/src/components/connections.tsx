@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { KeyRound, Plug, Trash2 } from "lucide-react";
 import {
@@ -136,7 +136,12 @@ function Secrets() {
 }
 
 export function Connections() {
-  const [unlocked, setUnlocked] = useState(() => adminToken.get() !== "");
+  const [unlockedAt, setUnlockedAt] = useState(0); // bumped to re-read the token after unlock/lock
+  const unlocked = useSyncExternalStore(
+    () => () => {},
+    () => (unlockedAt >= 0 ? adminToken.get() !== "" : false),
+    () => false,
+  );
   return (
     <div className="mx-auto w-full max-w-5xl space-y-6 p-6">
       <div className="flex items-center justify-between">
@@ -145,13 +150,13 @@ export function Connections() {
           <p className="text-sm text-zinc-400">Plug external services into agents through MCP.</p>
         </div>
         {unlocked && (
-          <Button variant="outline" size="sm" onClick={() => { adminToken.clear(); setUnlocked(false); }}>Lock</Button>
+          <Button variant="outline" size="sm" onClick={() => { adminToken.clear(); setUnlockedAt((n) => n + 1); }}>Lock</Button>
         )}
       </div>
       {unlocked ? (
         <div className="grid gap-6 md:grid-cols-2"><Servers /><Secrets /></div>
       ) : (
-        <TokenGate onSet={() => setUnlocked(true)} />
+        <TokenGate onSet={() => setUnlockedAt((n) => n + 1)} />
       )}
     </div>
   );

@@ -2,10 +2,11 @@
 
 import dynamic from "next/dynamic";
 import Link from "next/link";
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Activity, Plus } from "lucide-react";
+import { Activity, FileText, Lock, Plus } from "lucide-react";
 import { fetchRuns, startRun } from "@/lib/api";
+import { adminToken, listPrivateRuns, startFileReaderRun } from "@/lib/admin-api";
 import { useRunStream } from "@/hooks/use-run-stream";
 import { AgentGraph } from "@/components/agent-graph";
 import { EventTimeline } from "@/components/event-timeline";
@@ -18,14 +19,30 @@ const HeroScene = dynamic(() => import("@/components/hero-scene"), { ssr: false 
 export function Dashboard() {
   const qc = useQueryClient();
   const [selected, setSelected] = useState<string | null>(null);
-  const runs = useQuery({ queryKey: ["runs"], queryFn: fetchRuns, refetchInterval: 3000 });
-  const { events, live } = useRunStream(selected);
+  const [scope, setScope] = useState<"demo" | "private">("demo");
+  // Server snapshot is false so SSR and the first client render agree (no hydration mismatch).
+  const hasToken = useSyncExternalStore(
+    () => () => {},
+    () => adminToken.get() !== "",
+    () => false,
+  );
+  const admin = scope === "private";
+
+  const runs = useQuery({
+    queryKey: ["runs", scope],
+    queryFn: admin ? listPrivateRuns : fetchRuns,
+    refetchInterval: 3000,
+    retry: false,
+  });
+  const { events, live } = useRunStream(selected, admin);
+
+  const onStarted = ({ run_id }: { run_id: string }) => {
+    setSelected(run_id);
+    qc.invalidateQueries({ queryKey: ["runs", scope] });
+  };
   const start = useMutation({
-    mutationFn: () => startRun("What is 2 + 3?"),
-    onSuccess: ({ run_id }) => {
-      setSelected(run_id);
-      qc.invalidateQueries({ queryKey: ["runs"] });
-    },
+    mutationFn: () => (admin ? startFileReaderRun("Read note.txt and tell me what it says.") : startRun("What is 2 + 3?")),
+    onSuccess: onStarted,
   });
 
   return (
@@ -42,20 +59,35 @@ export function Dashboard() {
           <div className="flex items-center gap-4">
             <Link href="/connections" className="text-sm text-zinc-400 hover:text-zinc-100">Connections</Link>
             <Button onClick={() => start.mutate()} disabled={start.isPending}>
-              <Plus className="size-4" /> Start demo run
+              {admin ? <FileText className="size-4" /> : <Plus className="size-4" />}
+              {admin ? "Run file reader" : "Start demo run"}
             </Button>
           </div>
         </div>
+        {start.isError && (
+          <p className="relative px-6 pb-3 text-sm text-rose-400">{(start.error as Error).message}</p>
+        )}
       </header>
 
       <div className="grid min-h-0 flex-1 grid-cols-[260px_1fr_380px]">
         <aside className="border-r border-zinc-800">
-          <div className="flex items-center gap-2 px-4 py-3 text-xs font-medium uppercase tracking-wider text-zinc-500">
-            <Activity className="size-3.5" /> Runs
+          <div className="flex items-center justify-between px-4 py-3">
+            <span className="flex items-center gap-2 text-xs font-medium uppercase tracking-wider text-zinc-500">
+              <Activity className="size-3.5" /> Runs
+            </span>
+            <div className="flex gap-1">
+              <Button size="xs" variant={admin ? "ghost" : "secondary"}
+                onClick={() => { setScope("demo"); setSelected(null); }}>Demo</Button>
+              <Button size="xs" variant={admin ? "secondary" : "ghost"} disabled={!hasToken}
+                title={hasToken ? "Private runs" : "Unlock on the Connections page first"}
+                onClick={() => { setScope("private"); setSelected(null); }}>
+                <Lock className="size-3" /> Private
+              </Button>
+            </div>
           </div>
-          <ScrollArea className="h-[calc(100%-2.5rem)]">
+          <ScrollArea className="h-[calc(100%-3rem)]">
             <ul className="space-y-1 px-2 pb-4">
-              {runs.isError && <li className="px-2 text-xs text-rose-400">API unreachable</li>}
+              {runs.isError && <li className="px-2 text-xs text-rose-400">{(runs.error as Error).message}</li>}
               {runs.data?.map((r) => (
                 <li key={r.run_id}>
                   <button
