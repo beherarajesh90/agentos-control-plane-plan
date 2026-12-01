@@ -6,7 +6,7 @@ import { useState, useSyncExternalStore } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Activity, FileText, Lock, Plus } from "lucide-react";
 import { fetchRuns, startRun } from "@/lib/api";
-import { adminToken, listPrivateRuns, startFileReaderRun } from "@/lib/admin-api";
+import { adminToken, listPrivateRuns, MODELS, startFileReaderRun } from "@/lib/admin-api";
 import { useRunStream } from "@/hooks/use-run-stream";
 import { AgentGraph } from "@/components/agent-graph";
 import { EventTimeline } from "@/components/event-timeline";
@@ -26,6 +26,7 @@ export function Dashboard() {
     () => adminToken.get() !== "",
     () => false,
   );
+  const [model, setModel] = useState<string>(MODELS[0]);
   const admin = scope === "private";
 
   const runs = useQuery({
@@ -41,7 +42,7 @@ export function Dashboard() {
     qc.invalidateQueries({ queryKey: ["runs", scope] });
   };
   const start = useMutation({
-    mutationFn: () => (admin ? startFileReaderRun("Read note.txt and tell me what it says.") : startRun("What is 2 + 3?")),
+    mutationFn: () => (admin ? startFileReaderRun("Read note.txt and tell me what it says.", model) : startRun("What is 2 + 3?")),
     onSuccess: onStarted,
   });
 
@@ -58,6 +59,12 @@ export function Dashboard() {
           </div>
           <div className="flex items-center gap-4">
             <Link href="/connections" className="text-sm text-zinc-400 hover:text-zinc-100">Connections</Link>
+            {admin && (
+              <select aria-label="Model" value={model} onChange={(e) => setModel(e.target.value)}
+                className="rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-sm">
+                {MODELS.map((m) => <option key={m} value={m}>{m}</option>)}
+              </select>
+            )}
             <Button onClick={() => start.mutate()} disabled={start.isPending}>
               {admin ? <FileText className="size-4" /> : <Plus className="size-4" />}
               {admin ? "Run file reader" : "Start demo run"}

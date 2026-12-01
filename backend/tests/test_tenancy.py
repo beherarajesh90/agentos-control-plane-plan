@@ -28,6 +28,7 @@ async def client(store, monkeypatch):
     monkeypatch.setenv("ADMIN_TOKEN", "t0ken")
     monkeypatch.setenv("VAULT_KEY", Fernet.generate_key().decode())
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-not-real")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "or-test-not-real")
     app = create_app(store)
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
@@ -87,6 +88,7 @@ async def test_demo_run_not_readable_through_admin_routes(client):
 
 
 async def test_admin_run_requires_token_and_api_key(client, monkeypatch):
+    await connect_echo(client)
     assert (await client.post("/admin/runs", json=spec())).status_code == 401
     monkeypatch.delenv("ANTHROPIC_API_KEY")
     assert (await client.post("/admin/runs", json=spec(), headers=AUTH)).status_code == 503

@@ -28,6 +28,7 @@ from agentos.events.store import EventStore
 from agentos.mcp.manager import McpManager
 from agentos.mcp.server import build_platform_server
 from agentos.mcp.vault import McpServerConfigs, McpServerRow, Vault, build_target
+from agentos.llm.openai_compat import OpenAICompatProvider
 from agentos.llm.pricing import PRICING
 from agentos.llm.providers import AnthropicProvider
 from agentos.runtime.runner import AgentConfig, AgentRunner
@@ -128,14 +129,18 @@ def create_app(store: EventStore | None = None) -> FastAPI:
 
     run_tenants: dict[str, str] = {}  # tenant of runs started in this process (before first event)
 
-    def runner_for(tenant: str) -> AgentRunner:
+    def provider_for(model: str):
+        """Claude models go to Anthropic; everything else goes through OpenRouter."""
+        return AnthropicProvider() if model.startswith("claude-") else OpenAICompatProvider()
+
+    def runner_for(tenant: str, model: str | None = None) -> AgentRunner:
         if tenant == DEMO_TENANT:
             # Public runs: scripted provider and demo tools only. Never the admin registry.
             return AgentRunner(store, DemoProvider(), demo_tools(), tenant_id=DEMO_TENANT)
         if tenant == PRIVATE_TENANT:
             return AgentRunner(
                 store,
-                AnthropicProvider(),
+                provider_for(model or ""),
                 registry,
                 PRICING,
                 tenant_id=PRIVATE_TENANT,
@@ -144,10 +149,15 @@ def create_app(store: EventStore | None = None) -> FastAPI:
         raise ValueError(f"unknown tenant: {tenant}")
 
     def launch(
-        run_id: str, tenant: str, goal: str | None = None, config: AgentConfig | None = None
+        run_id: str,
+        tenant: str,
+        goal: str | None = None,
+        config: AgentConfig | None = None,
+        model: str | None = None,
     ) -> None:
         run_tenants[run_id] = tenant
-        task = asyncio.create_task(runner_for(tenant).run(run_id, goal, config))
+        runner = runner_for(tenant, model or (config.model if config else None))
+        task = asyncio.create_task(runner.run(run_id, goal, config))
         tasks[run_id] = task
 
         def done(_t: asyncio.Task, rid: str = run_id) -> None:
@@ -234,7 +244,11 @@ def create_app(store: EventStore | None = None) -> FastAPI:
             if tenant == DEMO_TENANT:
                 launch(run_id, DEMO_TENANT)
             elif tenant == PRIVATE_TENANT and os.environ.get("ADMIN_TOKEN"):
-                launch(run_id, PRIVATE_TENANT)  # needs ANTHROPIC_API_KEY; fails the run if missing
+                first = (await store.read(run_id))[0]
+                try:  # provider key missing => leave the run unresumed rather than crash startup
+                    launch(run_id, PRIVATE_TENANT, model=first.payload["agent"]["model"])
+                except Exception:
+                    pass
         yield
         running = list(tasks.values())
         for task in running:
@@ -311,13 +325,14 @@ def create_app(store: EventStore | None = None) -> FastAPI:
 
     @app.post("/admin/runs", status_code=202, dependencies=[Depends(admin)])
     async def start_private_run(body: AdminRun, request: Request) -> dict[str, str]:
-        if not os.environ.get("ANTHROPIC_API_KEY"):
-            raise HTTPException(503, "ANTHROPIC_API_KEY is not configured")
         spec = body.agent
         if spec.model not in PRICING:
             raise HTTPException(422, f"model has no pricing entry: {spec.model}")
         if not registry.resolve(spec.tools):
             raise HTTPException(422, "tool allowlist matches no connected tools")
+        key_name = "ANTHROPIC_API_KEY" if spec.model.startswith("claude-") else "OPENROUTER_API_KEY"
+        if not os.environ.get(key_name):
+            raise HTTPException(503, f"{key_name} is not configured")
         client = request.client.host if request.client else "unknown"
         admit(client)
         run_id = uuid.uuid4().hex[:12]
