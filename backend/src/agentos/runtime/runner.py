@@ -1,0 +1,281 @@
+"""Agent loop. State is rebuilt from the event log alone, so a run survives restarts.
+
+Event payload contract:
+  RunStarted : {goal, agent: AgentConfig}
+  StepStarted: {step}
+  LLMCalled  : {request: summary, response: LLMResponse, cost_usd}
+               (request messages are derivable from prior events, so only a summary is stored)
+  ToolCalled : {call: ToolCall}
+  ToolResult : {tool_call_id, content, is_error}
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from typing import Any
+
+from pydantic import BaseModel
+
+from agentos.events.schema import TERMINAL_EVENTS, Event, EventType
+from agentos.events.store import EventStore
+from agentos.llm.base import (
+    LLMProvider,
+    LLMRequest,
+    LLMResponse,
+    Message,
+    Pricing,
+    ToolCall,
+    ToolResultBlock,
+    cost_usd,
+)
+from agentos.runtime.tools import ToolRegistry
+
+
+class AgentConfig(BaseModel):
+    name: str
+    instructions: str
+    model: str
+    tools: list[str] = []  # allowlist; anything else is refused
+    max_steps: int = 20
+    max_total_tokens: int = 200_000
+    max_cost_usd: float = 1.0
+    loop_threshold: int = 3  # identical tool call repeated this many times => loop
+    max_tokens: int = 2048
+
+
+@dataclass
+class RunState:
+    config: AgentConfig | None = None
+    goal: str = ""
+    messages: list[Message] = field(default_factory=list)
+    step: int = 0
+    total_tokens: int = 0
+    total_cost_usd: float = 0.0
+    call_signatures: list[str] = field(default_factory=list)
+    called_ids: set[str] = field(default_factory=set)
+    results: dict[str, ToolResultBlock] = field(default_factory=dict)  # current assistant turn
+    pending_calls: list[ToolCall] = field(default_factory=list)  # calls lacking a result
+    last_llm_event_id: str | None = None
+    finished: bool = False
+    failed: bool = False
+    final_text: str = ""
+
+
+def signature(call: ToolCall) -> str:
+    return f"{call.name}:{json.dumps(call.arguments, sort_keys=True)}"
+
+
+def rebuild(events: list[Event]) -> RunState:
+    """Fold the event log into runnable state. The only way state is ever constructed."""
+    state = RunState()
+    turn_calls: list[ToolCall] = []
+
+    def flush_results() -> None:
+        # Close the previous assistant turn once every tool call has a result.
+        if turn_calls and all(c.id in state.results for c in turn_calls):
+            state.messages.append(
+                Message(role="user", tool_results=[state.results[c.id] for c in turn_calls])
+            )
+            turn_calls.clear()
+            state.results = {}
+
+    for e in events:
+        if e.type is EventType.RUN_STARTED:
+            state.config = AgentConfig.model_validate(e.payload["agent"])
+            state.goal = e.payload["goal"]
+            state.messages.append(Message(role="user", text=state.goal))
+        elif e.type is EventType.STEP_STARTED:
+            state.step = e.payload["step"]
+        elif e.type is EventType.LLM_CALLED:
+            flush_results()
+            resp = LLMResponse.model_validate(e.payload["response"])
+            state.total_tokens += resp.usage.total
+            state.total_cost_usd += e.payload.get("cost_usd", 0.0)
+            state.messages.append(
+                Message(role="assistant", text=resp.text, tool_calls=resp.tool_calls)
+            )
+            turn_calls[:] = resp.tool_calls
+            state.last_llm_event_id = e.event_id
+            state.final_text = resp.text
+        elif e.type is EventType.TOOL_CALLED:
+            call = ToolCall.model_validate(e.payload["call"])
+            state.called_ids.add(call.id)
+            state.call_signatures.append(signature(call))
+        elif e.type is EventType.TOOL_RESULT:
+            state.results[e.payload["tool_call_id"]] = ToolResultBlock(
+                tool_call_id=e.payload["tool_call_id"],
+                content=e.payload["content"],
+                is_error=e.payload.get("is_error", False),
+            )
+        if e.type in TERMINAL_EVENTS:
+            state.finished = True
+            state.failed = e.type is EventType.RUN_FAILED
+    flush_results()
+    state.pending_calls = [c for c in turn_calls if c.id not in state.results]
+    return state
+
+
+class AgentRunner:
+    def __init__(
+        self,
+        store: EventStore,
+        provider: LLMProvider,
+        tools: ToolRegistry,
+        pricing: dict[str, Pricing] | None = None,
+    ) -> None:
+        self.store = store
+        self.provider = provider
+        self.tools = tools
+        self.pricing = pricing or {}
+
+    async def run(
+        self, run_id: str, goal: str | None = None, config: AgentConfig | None = None
+    ) -> RunState:
+        """Start a run, or resume it if events already exist."""
+        events = await self.store.read(run_id)
+        if not events:
+            if goal is None or config is None:
+                raise ValueError("new run needs goal and config")
+            await self.store.append(
+                run_id,
+                EventType.RUN_STARTED,
+                {"goal": goal, "agent": config.model_dump()},
+                agent_id=config.name,
+            )
+            events = await self.store.read(run_id)
+        state = rebuild(events)
+        if state.finished or state.config is None:
+            return state
+        return await self._loop(run_id, state)
+
+    async def _emit(
+        self, run_id: str, state: RunState, type: EventType, payload: dict[str, Any], **kw: Any
+    ) -> Event:
+        assert state.config is not None
+        return await self.store.append(run_id, type, payload, agent_id=state.config.name, **kw)
+
+    async def _fail(self, run_id: str, state: RunState, reason: str, kind: EventType | None = None):
+        if kind:
+            await self._emit(run_id, state, kind, {"reason": reason})
+        await self._emit(run_id, state, EventType.RUN_FAILED, {"reason": reason})
+        state.finished = state.failed = True
+        return state
+
+    async def _execute_pending(self, run_id: str, state: RunState) -> RunState | None:
+        cfg = state.config
+        assert cfg is not None
+        for call in state.pending_calls:
+            sig = signature(call)
+            if state.call_signatures.count(sig) + 1 >= cfg.loop_threshold:
+                return await self._fail(
+                    run_id, state, f"loop detected: {sig}", EventType.LOOP_DETECTED
+                )
+            called = None
+            if call.id not in state.called_ids:
+                called = await self._emit(
+                    run_id,
+                    state,
+                    EventType.TOOL_CALLED,
+                    {"call": call.model_dump()},
+                    parent_id=state.last_llm_event_id,
+                )
+                state.called_ids.add(call.id)
+                state.call_signatures.append(sig)
+            content, is_error = await self._invoke(cfg, call)
+            await self._emit(
+                run_id,
+                state,
+                EventType.TOOL_RESULT,
+                {"tool_call_id": call.id, "content": content, "is_error": is_error},
+                parent_id=called.event_id if called else state.last_llm_event_id,
+            )
+            state.results[call.id] = ToolResultBlock(
+                tool_call_id=call.id, content=content, is_error=is_error
+            )
+        if state.pending_calls:
+            turn = state.messages[-1].tool_calls
+            state.messages.append(
+                Message(role="user", tool_results=[state.results[c.id] for c in turn])
+            )
+            state.results = {}
+            state.pending_calls = []
+        return None
+
+    async def _invoke(self, cfg: AgentConfig, call: ToolCall) -> tuple[str, bool]:
+        if call.name not in cfg.tools:
+            return f"tool not permitted for agent '{cfg.name}': {call.name}", True
+        tool = self.tools.get(call.name)
+        if tool is None:
+            return f"unknown tool: {call.name}", True
+        try:
+            return await tool.call(call.arguments), False
+        except Exception as exc:  # tool failures are data for the model, not run failures
+            return f"{type(exc).__name__}: {exc}", True
+
+    async def _loop(self, run_id: str, state: RunState) -> RunState:
+        cfg = state.config
+        assert cfg is not None
+        failed = await self._execute_pending(run_id, state)
+        if failed:
+            return failed
+        while True:
+            if state.step >= cfg.max_steps:
+                return await self._fail(
+                    run_id, state, f"max_steps {cfg.max_steps}", EventType.BUDGET_EXCEEDED
+                )
+            if state.total_tokens >= cfg.max_total_tokens:
+                return await self._fail(
+                    run_id, state, f"max_total_tokens {cfg.max_total_tokens}", EventType.BUDGET_EXCEEDED
+                )
+            if state.total_cost_usd >= cfg.max_cost_usd:
+                return await self._fail(
+                    run_id, state, f"max_cost_usd {cfg.max_cost_usd}", EventType.BUDGET_EXCEEDED
+                )
+            state.step += 1
+            await self._emit(run_id, state, EventType.STEP_STARTED, {"step": state.step})
+            request = LLMRequest(
+                model=cfg.model,
+                system=cfg.instructions,
+                messages=state.messages,
+                tools=self.tools.specs(cfg.tools),
+                max_tokens=cfg.max_tokens,
+            )
+            try:
+                response = await self.provider.complete(request)
+            except Exception as exc:
+                return await self._fail(run_id, state, f"llm error: {type(exc).__name__}: {exc}")
+            cost = cost_usd(response.usage, self.pricing.get(response.model))
+            llm_event = await self._emit(
+                run_id,
+                state,
+                EventType.LLM_CALLED,
+                {
+                    "request": {
+                        "model": request.model,
+                        "n_messages": len(request.messages),
+                        "tools": [t.name for t in request.tools],
+                        "max_tokens": request.max_tokens,
+                        "temperature": request.temperature,
+                    },
+                    "response": response.model_dump(),
+                    "cost_usd": cost,
+                },
+            )
+            state.last_llm_event_id = llm_event.event_id
+            state.total_tokens += response.usage.total
+            state.total_cost_usd += cost
+            state.final_text = response.text
+            state.messages.append(
+                Message(role="assistant", text=response.text, tool_calls=response.tool_calls)
+            )
+            if not response.tool_calls:
+                await self._emit(
+                    run_id, state, EventType.RUN_COMPLETED, {"text": response.text}
+                )
+                state.finished = True
+                return state
+            state.pending_calls = list(response.tool_calls)
+            failed = await self._execute_pending(run_id, state)
+            if failed:
+                return failed
