@@ -29,7 +29,7 @@ async def client(store, monkeypatch):
 def body(model="openrouter/free"):
     return {
         "goal": "shout hi",
-        "agent": {"name": "r", "instructions": "x", "model": model, "tools": ["echo__shout"]},
+        "agent": {"name": "r", "instructions": "x", "model": model, "tools": ["echo__shout"], "policy": {"rules": [{"match": "echo__*", "action": "allow"}]}},
     }
 
 

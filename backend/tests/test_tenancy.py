@@ -47,6 +47,7 @@ def spec(**kw):
         "instructions": "use tools",
         "model": "claude-haiku-5-5",
         "tools": ["echo__shout"],
+        "policy": {"rules": [{"match": "echo__*", "action": "allow"}]},
     }
     return {"goal": "shout hi", "agent": {**base, **kw}}
 

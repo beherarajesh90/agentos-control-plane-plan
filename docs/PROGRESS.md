@@ -123,3 +123,9 @@ Saved as `docs/PHASE4-DESIGN.md`: parent/child runs, parking via rebuild(), appr
 - No forced `tool_choice` anywhere (design amended: planner uses `submit_plan` with auto choice).
 - 89 tests pass on SQLite and on Postgres (port 5433). Browser re-verified after refactor: demo run, private file-reader run, MCP server reconnected after API restart.
 - NEXT: S1 single-agent approval gate. Note default-require parks un-annotated tools: the admin-run tests using `echo__*` and the dashboard preset need explicit allow rules once gating lands.
+
+## Phase 4 S1 (single-agent approval gate) DONE
+- `governance/approvals.py`: `ApprovalRule`, `Policy`, `classify` (deny > require > allow; default fail-closed; read-only hint allows only when no rule matches).
+- Runner: `_execute_pending` returns done/failed/parked. Pass 1 emits `ApprovalRequested` for every gated call (idempotent), pass 2 runs calls in model order and parks at the first pending approval. Grant runs with the (possibly edited) arguments and writes `ToolCalled{approval_id}` immediately before execution: gated tools run at most once (a crash mid-call yields an "outcome unknown" error result on resume). Reject returns an error result and the run continues; repeated re-requests of a rejected call trip loop detection (signature counted at ApprovalRejected). First decision wins. Reviewer edit note rendered outside the untrusted wrapper. `policy=None` (legacy logs, demo) means no gating.
+- Admin run specs now carry `policy` (default fail-closed). The `echo__*` admin-run tests use an explicit allow rule; the dashboard file-reader preset needs none because the real filesystem server annotates read tools read-only.
+- 104 tests pass (SQLite). Still TODO in S2: approval decision API (idempotency, 409/410), expiry sweeper, supervisor wake-up on decision, restart-while-parked end to end.

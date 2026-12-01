@@ -28,6 +28,7 @@ from agentos.events.store import EventStore
 from agentos.mcp.manager import McpManager
 from agentos.mcp.server import build_platform_server
 from agentos.mcp.vault import McpServerConfigs, McpServerRow, Vault, build_target
+from agentos.governance.approvals import Policy
 from agentos.llm.openai_compat import OpenAICompatProvider
 from agentos.llm.pricing import PRICING
 from agentos.llm.providers import AnthropicProvider
@@ -88,6 +89,8 @@ class AgentSpec(BaseModel):
     # Includes thinking tokens on Claude models, so allow headroom (cost is still capped).
     max_tokens: int = Field(default=4096, ge=64, le=16000)
     effort: str | None = Field(default=None, pattern=r"^(low|medium|high)$")
+    # Approval policy. Default is fail-closed: un-annotated tools need a human decision.
+    policy: Policy = Field(default_factory=Policy)
 
     @field_validator("tools")
     @classmethod
