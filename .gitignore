@@ -13,3 +13,4 @@ node_modules/
 .playwright-mcp/
 .vault.key
 t.out
+.scratch/

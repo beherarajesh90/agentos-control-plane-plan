@@ -79,3 +79,5 @@ Cloud deploy (Oracle VM, Terraform, CI/CD, domain) is postponed until later. Bui
 - Done: injection defense `governance/injection.py` (wrap tool output as untrusted data, heuristic flags on ToolResult events, raw content kept for audit). Model sees wrapped text. 42 tests pass.
 - Fixed: lifespan teardown now awaits cancelled run tasks before closing the engine (full suite hung without it).
 - Remaining phase 3: real filesystem server smoke test, Connections page in dashboard, platform-as-MCP-server, HTTP MCP with auth headers (use `create_mcp_http_client(headers=...)` + `streamable_http_client`), advisor review.
+- Done: AgentOS as MCP server (`mcp/server.py`: start_run, list_runs, get_run), mounted at `/mcp` behind `ADMIN_TOKEN` (ASGI guard, DNS-rebinding protection on; add public hostnames to `MCP_ALLOWED_HOSTS`). Session manager and MCP connections each live in an owner task (anyio scopes cannot cross tasks). Real filesystem server verified via `npx.cmd -y @modelcontextprotocol/server-filesystem <dir>` (on Windows use `npx.cmd`). 48 tests pass.
+- Remaining phase 3: Connections page (UI), HTTP MCP auth headers, advisor review.

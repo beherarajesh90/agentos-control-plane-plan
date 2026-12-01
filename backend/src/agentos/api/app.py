@@ -19,12 +19,14 @@ from contextlib import asynccontextmanager
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
-from starlette.responses import StreamingResponse
+from mcp.server.transport_security import TransportSecuritySettings
+from starlette.responses import PlainTextResponse, StreamingResponse
 
 from agentos.demo import DEMO_AGENT, DemoProvider, demo_tools
 from agentos.events.schema import TERMINAL_EVENTS
 from agentos.events.store import EventStore
 from agentos.mcp.manager import McpManager
+from agentos.mcp.server import build_platform_server
 from agentos.mcp.vault import McpServerConfigs, McpServerRow, Vault, build_target
 from agentos.runtime.runner import AgentRunner
 from agentos.runtime.tools import ToolRegistry
@@ -32,6 +34,26 @@ from agentos.runtime.tools import ToolRegistry
 HEARTBEAT_SECONDS = 15
 MAX_CONCURRENT_RUNS = int(os.environ.get("MAX_CONCURRENT_RUNS", "5"))
 RATE_LIMIT_PER_MIN = int(os.environ.get("RATE_LIMIT_PER_MIN", "10"))
+
+
+class AdminOnly:
+    """ASGI guard for mounted sub-apps (FastAPI dependencies do not apply to mounts)."""
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] == "http":
+            token = os.environ.get("ADMIN_TOKEN")
+            headers = dict(scope["headers"])
+            supplied = headers.get(b"authorization", b"").decode().removeprefix("Bearer ")
+            if not token:
+                await PlainTextResponse("admin API disabled", status_code=403)(scope, receive, send)
+                return
+            if not secrets.compare_digest(supplied.encode(), token.encode()):
+                await PlainTextResponse("invalid admin token", status_code=401)(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
 
 
 class StartRun(BaseModel):
@@ -86,8 +108,61 @@ def create_app(store: EventStore | None = None) -> FastAPI:
         tasks[run_id] = task
         task.add_done_callback(lambda _t, rid=run_id: tasks.pop(rid, None))
 
+    def start_goal(goal: str, client: str) -> str:
+        """Admission control shared by REST and MCP entry points."""
+        now = time.monotonic()
+        window = starts[client]
+        while window and now - window[0] > 60:
+            window.popleft()
+        if len(window) >= RATE_LIMIT_PER_MIN:
+            raise HTTPException(429, "rate limit exceeded")
+        if len(tasks) >= MAX_CONCURRENT_RUNS:
+            raise HTTPException(429, "too many concurrent runs")
+        window.append(now)
+        run_id = uuid.uuid4().hex[:12]
+        launch(run_id, goal)
+        return run_id
+
+    def mcp_launch(goal: str) -> str:
+        try:
+            return start_goal(goal, "mcp")
+        except HTTPException as exc:
+            raise ValueError(str(exc.detail)) from exc
+
+    platform = build_platform_server(store, mcp_launch)
+    # DNS-rebinding protection stays on; list the public hostname(s) in MCP_ALLOWED_HOSTS.
+    allowed_hosts = ["localhost", "localhost:*", "127.0.0.1", "127.0.0.1:*"] + [
+        h for h in os.environ.get("MCP_ALLOWED_HOSTS", "").split(",") if h
+    ]
+    platform_app = AdminOnly(
+        platform.streamable_http_app(
+            streamable_http_path="/",
+            transport_security=TransportSecuritySettings(allowed_hosts=allowed_hosts),
+        )
+    )
+
     @asynccontextmanager
     async def lifespan(_: FastAPI):
+        # anyio cancel scopes must be entered/exited in one task: give the MCP session manager
+        # its own owner task so lifespan setup and teardown may run in different tasks.
+        ready, stop = asyncio.Event(), asyncio.Event()
+
+        async def own_session_manager() -> None:
+            async with platform.session_manager.run():
+                ready.set()
+                await stop.wait()
+
+        owner = asyncio.create_task(own_session_manager())
+        await ready.wait()
+        try:
+            async with _lifespan():
+                yield
+        finally:
+            stop.set()
+            await asyncio.gather(owner, return_exceptions=True)
+
+    @asynccontextmanager
+    async def _lifespan():
         await store.init()
         if os.environ.get("ADMIN_TOKEN"):
             for row in await configs.all():  # reconnect saved MCP servers
@@ -108,6 +183,7 @@ def create_app(store: EventStore | None = None) -> FastAPI:
         await store.close()
 
     app = FastAPI(title="AgentOS", lifespan=lifespan)
+    app.mount("/mcp", platform_app)  # AgentOS as an MCP server, admin token required
     app.add_middleware(
         CORSMiddleware,
         allow_origins=os.environ.get("CORS_ORIGINS", "http://localhost:3000").split(","),
@@ -163,17 +239,7 @@ def create_app(store: EventStore | None = None) -> FastAPI:
     @app.post("/runs", status_code=202)
     async def start_run(body: StartRun, request: Request) -> dict[str, str]:
         client = request.client.host if request.client else "unknown"
-        now = time.monotonic()
-        window = starts[client]
-        while window and now - window[0] > 60:
-            window.popleft()
-        if len(window) >= RATE_LIMIT_PER_MIN:
-            raise HTTPException(429, "rate limit exceeded")
-        if len(tasks) >= MAX_CONCURRENT_RUNS:
-            raise HTTPException(429, "too many concurrent runs")
-        window.append(now)
-        run_id = uuid.uuid4().hex[:12]
-        launch(run_id, body.goal)
+        run_id = start_goal(body.goal, client)
         return {"run_id": run_id}
 
     @app.get("/runs")
