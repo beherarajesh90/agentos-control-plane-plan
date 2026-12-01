@@ -1,6 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
+import Link from "next/link";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Activity, Plus } from "lucide-react";
@@ -38,9 +39,12 @@ export function Dashboard() {
             <h1 className="text-xl font-semibold tracking-tight">AgentOS</h1>
             <p className="text-sm text-zinc-400">Open control plane for AI agent teams</p>
           </div>
-          <Button onClick={() => start.mutate()} disabled={start.isPending}>
-            <Plus className="size-4" /> Start demo run
-          </Button>
+          <div className="flex items-center gap-4">
+            <Link href="/connections" className="text-sm text-zinc-400 hover:text-zinc-100">Connections</Link>
+            <Button onClick={() => start.mutate()} disabled={start.isPending}>
+              <Plus className="size-4" /> Start demo run
+            </Button>
+          </div>
         </div>
       </header>
 
