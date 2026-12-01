@@ -119,28 +119,33 @@ export function Bot2D({ mood }: { mood: Mood }) {
 /* ---------- the stage ---------------------------------------------------------------------- */
 
 const W = 960, H = 560;
-const POS: Record<Anchor, { x: number; y: number }> = {
-  bot: { x: 280, y: 330 }, brain: { x: 560, y: 92 }, fs: { x: 810, y: 215 }, github: { x: 810, y: 420 }, human: { x: 280, y: 508 },
+const POS = {
+  bot: { x: 280, y: 330 }, brain: { x: 560, y: 92 }, human: { x: 280, y: 508 },
 };
+/** MCP servers stack in a column on the right; any number of them fits. */
+function posOf(a: Anchor, ids: string[]) {
+  if (a === "bot" || a === "brain" || a === "human") return POS[a];
+  const i = Math.max(0, ids.indexOf(a)), n = Math.max(1, ids.length);
+  return { x: 810, y: n === 1 ? 320 : 170 + (i * 300) / (n - 1) };
+}
 
-function curve(a: Anchor, b: Anchor) {
-  const A = POS[a], B = POS[b];
+function curve(a: Anchor, b: Anchor, ids: string[]) {
+  const A = posOf(a, ids), B = posOf(b, ids);
   const mx = (A.x + B.x) / 2, my = (A.y + B.y) / 2;
   const dx = B.x - A.x, dy = B.y - A.y;
   const n = Math.hypot(dx, dy) || 1;
   const bend = (a === "bot" ? 1 : -1) * 38;
   return { A, B, C: { x: mx - (dy / n) * bend, y: my + (dx / n) * bend } };
 }
-const at = (a: Anchor, b: Anchor, p: number) => {
-  const { A, B, C } = curve(a, b);
+const at = (a: Anchor, b: Anchor, p: number, ids: string[]) => {
+  const { A, B, C } = curve(a, b, ids);
   const q = 1 - p;
   return { x: q * q * A.x + 2 * q * p * C.x + p * p * B.x, y: q * q * A.y + 2 * q * p * C.y + p * p * B.y };
 };
 
-function Server({ a, name, tools, on }: { a: Anchor; name: string; tools: string[]; on: boolean }) {
-  const { x, y } = POS[a];
+function Server({ x, y, name, tools, on, onClick }: { x: number; y: number; name: string; tools: string[]; on: boolean; onClick?: () => void }) {
   return (
-    <g transform={`translate(${x - 82} ${y - 56})`}>
+    <g onClick={onClick} style={{ cursor: onClick ? "pointer" : undefined }} transform={`translate(${x - 82} ${y - 56})`}>
       <motion.rect width={164} height={112} rx={18} fill="#18181b" stroke={on ? "#22d3ee" : "#3f3f46"} strokeWidth={2}
         animate={{ filter: on ? "drop-shadow(0 0 14px rgba(34,211,238,.55))" : "drop-shadow(0 0 0 rgba(0,0,0,0))" }} />
       <rect x={14} y={14} width={136} height={20} rx={8} fill="#09090b" />
@@ -160,8 +165,10 @@ function Server({ a, name, tools, on }: { a: Anchor; name: string; tools: string
   );
 }
 
-export function Stage2D({ s }: { s: StageState }) {
+export function Stage2D({ s, onSelect }: { s: StageState; onSelect?: (spanId: string) => void }) {
   const botBubble = s.bubble;
+  const ids = s.servers.map((x) => x.id);
+  const pick = (ref?: string) => (ref && onSelect ? () => onSelect(ref) : undefined);
   return (
     <svg viewBox={`0 0 ${W} ${H}`} className="h-full w-full" role="img" aria-label="Agent stage">
       <defs>
@@ -172,13 +179,13 @@ export function Stage2D({ s }: { s: StageState }) {
       <rect width={W} height={H} fill="url(#dots)" />
 
       {/* links */}
-      {(["brain", "fs", "github", "human"] as Anchor[]).map((a) => {
-        const { A, B, C } = curve("bot", a);
+      {(["brain", "human", ...ids] as Anchor[]).map((a) => {
+        const { A, B, C } = curve("bot", a, ids);
         return <path key={a} d={`M${A.x} ${A.y} Q${C.x} ${C.y} ${B.x} ${B.y}`} stroke="#3f3f46" strokeWidth={1.5} strokeDasharray="4 7" fill="none" />;
       })}
 
       {/* brain / model */}
-      <g transform={`translate(${POS.brain.x} ${POS.brain.y})`}>
+      <g transform={`translate(${POS.brain.x} ${POS.brain.y})`} onClick={pick(s.refs.brain)} style={{ cursor: s.refs.brain ? "pointer" : undefined }}>
         <motion.circle r={60} fill="#8b5cf6" filter="url(#pglow)" animate={{ opacity: s.pulse.brain ? 0.55 : 0.12 }} />
         <motion.g animate={{ scale: s.pulse.brain ? 1.1 : 1 }} transition={{ type: "spring", stiffness: 200, damping: 14 }}>
           <circle r={44} fill="url(#brainG)" stroke="#ddd6fe" strokeWidth={2} />
@@ -188,11 +195,13 @@ export function Stage2D({ s }: { s: StageState }) {
         <text y={72} textAnchor="middle" fill="#a1a1aa" fontSize={12} fontFamily="var(--font-geist-mono)">LLM · openrouter/free</text>
       </g>
 
-      <Server a="fs" name="filesystem" tools={["read", "write", "list", "find"]} on={!!s.pulse.fs} />
-      <Server a="github" name="github" tools={["issues", "pr", "repo"]} on={!!s.pulse.github} />
+      {s.servers.map((sv) => {
+        const { x, y } = posOf(sv.id, ids);
+        return <Server key={sv.id} x={x} y={y} name={sv.name} tools={sv.tools.length ? sv.tools : ["tools"]} on={!!s.pulse[sv.id]} onClick={pick(s.refs.servers[sv.id])} />;
+      })}
 
       {/* human reviewer */}
-      <g transform={`translate(${POS.human.x} ${POS.human.y})`}>
+      <g transform={`translate(${POS.human.x} ${POS.human.y})`} onClick={pick(s.refs.human)} style={{ cursor: s.refs.human ? "pointer" : undefined }}>
         <motion.ellipse rx={130} ry={42} fill="#f59e0b" filter="url(#pglow)" animate={{ opacity: s.pulse.human ? 0.4 : 0.06 }} />
         <rect x={-96} y={-26} width={192} height={52} rx={22} fill="#18181b" stroke={s.pulse.human ? "#f59e0b" : "#3f3f46"} strokeWidth={2} />
         <path d="M-52 -8 l14 -6 l14 6 v10 q0 12 -14 18 q-14 -6 -14 -18z" fill="#f59e0b" opacity={0.9} />
@@ -202,7 +211,7 @@ export function Stage2D({ s }: { s: StageState }) {
       </g>
 
       {/* bot */}
-      <g transform={`translate(${POS.bot.x - 118} ${POS.bot.y - 150}) scale(1.08)`}>
+      <g transform={`translate(${POS.bot.x - 118} ${POS.bot.y - 150}) scale(1.08)`} onClick={pick(s.refs.bot)} style={{ cursor: s.refs.bot ? "pointer" : undefined }}>
         <foreignObject width={220} height={270} style={{ overflow: "visible" }}>
           <Bot2D mood={s.mood} />
         </foreignObject>
@@ -231,12 +240,12 @@ export function Stage2D({ s }: { s: StageState }) {
 
       {/* packets */}
       {s.packets.map((p) => {
-        const { x, y } = at(p.from, p.to, p.p);
+        const { x, y } = at(p.from, p.to, p.p, ids);
         const c = TONE_COLOR[p.tone];
         return (
-          <g key={p.id} style={{ cursor: "pointer" }}>
+          <g key={p.id} onClick={pick(p.ref)} style={{ cursor: p.ref ? "pointer" : undefined }}>
             {[1, 2, 3].map((k) => {
-              const t = at(p.from, p.to, Math.max(0, p.p - k * 0.05));
+              const t = at(p.from, p.to, Math.max(0, p.p - k * 0.05), ids);
               return <circle key={k} cx={t.x} cy={t.y} r={9 - k * 2} fill={c} opacity={0.35 - k * 0.08} />;
             })}
             <circle cx={x} cy={y} r={15} fill={c} opacity={0.3} filter="url(#pglow)" />

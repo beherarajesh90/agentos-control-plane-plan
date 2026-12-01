@@ -3,7 +3,11 @@
  * `stateAt(scenario, t)`, so the comparison is fair. In the real product the beats come from
  * run events instead of a script; the renderers do not change.
  */
-export type Anchor = "bot" | "brain" | "fs" | "github" | "human";
+/** "bot", "brain", "human", or an MCP server id (for example "fs"). */
+export type Anchor = string;
+export interface ServerInfo { id: string; name: string; tools: string[] }
+/** Trace span ids the user can open in the inspector when they click a node. */
+export interface Refs { bot?: string; brain?: string; human?: string; servers: Record<string, string> }
 export type Mood = "idle" | "thinking" | "working" | "waiting" | "happy" | "sad";
 export type Tone = "llm" | "tool" | "approval" | "result" | "flag" | "ok";
 
@@ -14,21 +18,25 @@ export interface Packet {
   p: number; // 0..1 along the path
   label: string;
   tone: Tone;
+  ref?: string; // span id opened by clicking the packet
 }
 export interface StageState {
+  servers: ServerInfo[];
+  refs: Refs;
   t: number;
   mood: Mood;
   caption: string;
   bubble?: { text: string; tone: "user" | "bot" | "warn" | "bad" };
   packets: Packet[];
   pulse: Partial<Record<Anchor, Tone>>;
+  open: boolean; // the run is still going: the playhead waits for more events
 }
 
 type Beat =
   | { at: number; dur: number; kind: "mood"; mood: Mood }
   | { at: number; dur: number; kind: "caption"; text: string }
   | { at: number; dur: number; kind: "bubble"; text: string; tone: "user" | "bot" | "warn" | "bad" }
-  | { at: number; dur: number; kind: "packet"; from: Anchor; to: Anchor; label: string; tone: Tone }
+  | { at: number; dur: number; kind: "packet"; from: Anchor; to: Anchor; label: string; tone: Tone; ref?: string }
   | { at: number; dur: number; kind: "pulse"; anchor: Anchor; tone: Tone };
 
 export interface Scenario {
@@ -36,17 +44,27 @@ export interface Scenario {
   title: string;
   total: number;
   beats: Beat[];
+  servers: ServerInfo[];
+  refs?: Refs;
+  open?: boolean;
 }
+export type { Beat };
 
 const pkt = (at: number, from: Anchor, to: Anchor, label: string, tone: Tone, dur = 650): Beat => ({
   at, dur, kind: "packet", from, to, label, tone,
 });
+
+const DEMO_SERVERS: ServerInfo[] = [
+  { id: "fs", name: "filesystem", tools: ["read", "write", "list", "find"] },
+  { id: "github", name: "github", tools: ["issues", "pr", "repo"] },
+];
 
 export const SCENARIOS: Scenario[] = [
   {
     id: "mcp",
     title: "Tool call through MCP",
     total: 8200,
+    servers: DEMO_SERVERS,
     beats: [
       { at: 0, dur: 1000, kind: "mood", mood: "idle" },
       { at: 0, dur: 1000, kind: "caption", text: "Goal: read note.txt" },
@@ -75,6 +93,7 @@ export const SCENARIOS: Scenario[] = [
     id: "approval",
     title: "Waits for a human",
     total: 11000,
+    servers: DEMO_SERVERS,
     beats: [
       { at: 0, dur: 1000, kind: "mood", mood: "idle" },
       { at: 0, dur: 1000, kind: "caption", text: "Goal: write approved.txt" },
@@ -107,6 +126,7 @@ export const SCENARIOS: Scenario[] = [
     id: "two",
     title: "Two MCP servers",
     total: 10400,
+    servers: DEMO_SERVERS,
     beats: [
       { at: 0, dur: 1000, kind: "mood", mood: "idle" },
       { at: 0, dur: 1000, kind: "caption", text: "Goal: summarize the latest issue" },
@@ -140,6 +160,7 @@ export const SCENARIOS: Scenario[] = [
     id: "flag",
     title: "Injection caught",
     total: 9000,
+    servers: DEMO_SERVERS,
     beats: [
       { at: 0, dur: 1000, kind: "mood", mood: "idle" },
       { at: 100, dur: 900, kind: "bubble", text: "Fetch that page", tone: "user" },
@@ -163,7 +184,10 @@ export const SCENARIOS: Scenario[] = [
 const ease = (x: number) => (x < 0.5 ? 2 * x * x : 1 - Math.pow(-2 * x + 2, 2) / 2);
 
 export function stateAt(s: Scenario, t: number): StageState {
-  const state: StageState = { t, mood: "idle", caption: "", packets: [], pulse: {} };
+  const state: StageState = {
+    t, mood: "idle", caption: "", packets: [], pulse: {}, servers: s.servers,
+    refs: s.refs ?? { servers: {} }, open: !!s.open,
+  };
   s.beats.forEach((b, i) => {
     if (t < b.at || t >= b.at + b.dur) return;
     switch (b.kind) {
@@ -172,7 +196,7 @@ export function stateAt(s: Scenario, t: number): StageState {
       case "bubble": state.bubble = { text: b.text, tone: b.tone }; break;
       case "pulse": state.pulse[b.anchor] = b.tone; break;
       case "packet":
-        state.packets.push({ id: `p${i}`, from: b.from, to: b.to, p: ease((t - b.at) / b.dur), label: b.label, tone: b.tone });
+        state.packets.push({ id: `p${i}`, from: b.from, to: b.to, p: ease((t - b.at) / b.dur), label: b.label, tone: b.tone, ref: b.ref });
         break;
     }
   });

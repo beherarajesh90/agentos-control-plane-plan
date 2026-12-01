@@ -18,7 +18,7 @@ Closed agent products (for example Grok Bot) are rented black boxes tied to one 
 | MCP server | AgentOS itself is an MCP server (`/mcp`): start runs and read status from other MCP clients |
 | Approvals | Fail-closed tool policy: un-annotated tools wait for a human; read-only tools run freely; rules allow, require or deny by glob. Parked runs hold no task and survive restarts; decisions are idempotent; gated tools run at most once; approvals expire |
 | Security | Tenant isolation (`demo` vs `private`), admin token, encrypted secret vault, prompt-injection wrapping of tool output, subprocess environment isolation, rate and concurrency limits |
-| Dashboard | Live run list, agent graph (React Flow), event timeline, approvals inbox (edit and approve, reject, expiry countdown), audit log with JSONL export, run cancel, Connections page for MCP servers and secrets, 3D hero (three.js) |
+| Dashboard | Live run list, an animated "Stage" where a mascot bot calls the model and MCP servers (2D SVG or 3D three.js, with replay), click-through call inspector (exact request, response, wire body, cost, latency), event timeline, approvals inbox (edit and approve, reject, expiry countdown), audit log with JSONL export, run cancel, Connections page for MCP servers and secrets, 3D hero (three.js) |
 | API | REST plus Server-Sent Events with heartbeat and `Last-Event-ID` resume |
 
 ## Documentation

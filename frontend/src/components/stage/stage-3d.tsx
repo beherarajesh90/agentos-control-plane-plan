@@ -6,9 +6,13 @@ import { useMemo, useRef } from "react";
 import * as THREE from "three";
 import { type Anchor, type Mood, type StageState, TONE_COLOR } from "@/lib/stage-script";
 
-const POS: Record<Anchor, [number, number, number]> = {
-  bot: [-3.0, -0.3, 0], brain: [1.1, 3.3, 0], fs: [4.4, 1.2, 0], github: [4.4, -1.9, 0], human: [-3.0, -4.2, 0],
-};
+const POS = { bot: [-3.0, -0.3, 0], brain: [1.1, 3.3, 0], human: [-3.0, -4.2, 0] } as const;
+/** MCP servers stack in a column on the right; any number of them fits. */
+function posOf(a: Anchor, ids: string[]): [number, number, number] {
+  if (a === "bot" || a === "brain" || a === "human") return [...POS[a]];
+  const i = Math.max(0, ids.indexOf(a)), n = Math.max(1, ids.length);
+  return [4.4, n === 1 ? -0.2 : 1.8 - (i * 3.8) / (n - 1), 0];
+}
 const MOOD_LIGHT: Record<Mood, string> = {
   idle: "#a78bfa", thinking: "#a78bfa", working: "#22d3ee", waiting: "#fbbf24", happy: "#34d399", sad: "#fb7185",
 };
@@ -52,9 +56,9 @@ function Label3D({ text, position, opts = {}, opacity = 1 }: { text: string; pos
   );
 }
 
-function pathPoint(a: Anchor, b: Anchor, p: number): THREE.Vector3 {
-  const A = new THREE.Vector3(...POS[a]);
-  const B = new THREE.Vector3(...POS[b]);
+function pathPoint(a: Anchor, b: Anchor, p: number, ids: string[]): THREE.Vector3 {
+  const A = new THREE.Vector3(...posOf(a, ids));
+  const B = new THREE.Vector3(...posOf(b, ids));
   const mid = A.clone().add(B).multiplyScalar(0.5);
   const d = B.clone().sub(A);
   mid.add(new THREE.Vector3(-d.y, d.x, 0).normalize().multiplyScalar((a === "bot" ? 1 : -1) * 0.5)).add(new THREE.Vector3(0, 0, 0.6));
@@ -179,7 +183,7 @@ function Bot3D({ mood }: { mood: Mood }) {
 
 /* ---------- the world around it ------------------------------------------------------------ */
 
-function Brain({ on }: { on: boolean }) {
+function Brain({ on, onClick }: { on: boolean; onClick?: () => void }) {
   const g = useRef<THREE.Group>(null);
   useFrame((_, dt) => {
     if (!g.current) return;
@@ -188,7 +192,7 @@ function Brain({ on }: { on: boolean }) {
     g.current.scale.setScalar(s);
   });
   return (
-    <group position={POS.brain}>
+    <group position={[...POS.brain]} onClick={onClick}>
       <group ref={g}>
         <mesh><icosahedronGeometry args={[0.62, 1]} /><meshStandardMaterial color="#c4b5fd" wireframe emissive="#8b5cf6" emissiveIntensity={on ? 1.6 : 0.5} /></mesh>
         <mesh><sphereGeometry args={[0.42, 32, 32]} /><meshStandardMaterial color="#6d28d9" emissive="#7c3aed" emissiveIntensity={on ? 2.2 : 0.6} transparent opacity={0.9} /></mesh>
@@ -199,7 +203,7 @@ function Brain({ on }: { on: boolean }) {
   );
 }
 
-function Server({ a, name, tools, on }: { a: Anchor; name: string; tools: string[]; on: boolean }) {
+function Server({ pos, name, tools, on, onClick }: { pos: [number, number, number]; name: string; tools: string[]; on: boolean; onClick?: () => void }) {
   const leds = useRef<THREE.Group>(null);
   useFrame(({ clock }) => {
     leds.current?.children.forEach((c, i) => {
@@ -208,7 +212,7 @@ function Server({ a, name, tools, on }: { a: Anchor; name: string; tools: string
     });
   });
   return (
-    <group position={POS[a]}>
+    <group position={pos} onClick={onClick}>
       <RoundedBox args={[2.5, 1.5, 0.9]} radius={0.16} smoothness={5}>
         <meshStandardMaterial color="#1c1c21" roughness={0.45} metalness={0.5} emissive={on ? "#0891b2" : "#000"} emissiveIntensity={on ? 0.25 : 0} />
       </RoundedBox>
@@ -227,7 +231,7 @@ function Server({ a, name, tools, on }: { a: Anchor; name: string; tools: string
   );
 }
 
-function Human({ on }: { on: boolean }) {
+function Human({ on, onClick }: { on: boolean; onClick?: () => void }) {
   const ring = useRef<THREE.Mesh>(null);
   const shield = useMemo(() => {
     const s = new THREE.Shape();
@@ -238,7 +242,7 @@ function Human({ on }: { on: boolean }) {
   }, []);
   useFrame(({ clock }) => { if (ring.current) ring.current.scale.setScalar(1 + (on ? Math.sin(clock.elapsedTime * 5) * 0.08 : 0)); });
   return (
-    <group position={POS.human}>
+    <group position={[...POS.human]} onClick={onClick}>
       <mesh position={[0, -0.45, 0]}><cylinderGeometry args={[1.25, 1.35, 0.25, 48]} /><meshStandardMaterial color="#1c1c21" roughness={0.5} metalness={0.4} /></mesh>
       <mesh ref={ring} position={[0, -0.31, 0]} rotation={[Math.PI / 2, 0, 0]}><torusGeometry args={[1.1, 0.035, 12, 64]} /><meshStandardMaterial color="#f59e0b" emissive="#f59e0b" emissiveIntensity={on ? 2.2 : 0.4} /></mesh>
       <mesh position={[0, 0.05, 0]}><extrudeGeometry args={[shield, { depth: 0.12, bevelEnabled: true, bevelSize: 0.03, bevelThickness: 0.03 }]} /><meshStandardMaterial color="#f59e0b" emissive="#b45309" emissiveIntensity={on ? 1.4 : 0.3} roughness={0.35} metalness={0.3} /></mesh>
@@ -251,13 +255,13 @@ function Human({ on }: { on: boolean }) {
 type PacketT = StageState["packets"][number];
 
 /** A fixed pool of slots: Html labels are never unmounted while the scene runs. */
-function PacketSlot({ p }: { p: PacketT | undefined }) {
-  const pos = p ? pathPoint(p.from, p.to, p.p) : new THREE.Vector3(0, -50, 0);
+function PacketSlot({ p, ids, onSelect }: { p: PacketT | undefined; ids: string[]; onSelect?: (id: string) => void }) {
+  const pos = p ? pathPoint(p.from, p.to, p.p, ids) : new THREE.Vector3(0, -50, 0);
   const c = p ? TONE_COLOR[p.tone] : "#000";
   return (
-    <group visible={!!p}>
+    <group visible={!!p} onClick={p?.ref && onSelect ? () => onSelect(p.ref as string) : undefined}>
       {p && [1, 2, 3, 4].map((k) => (
-        <mesh key={k} position={pathPoint(p.from, p.to, Math.max(0, p.p - k * 0.04))} scale={1 - k * 0.17}>
+        <mesh key={k} position={pathPoint(p.from, p.to, Math.max(0, p.p - k * 0.04), ids)} scale={1 - k * 0.17}>
           <sphereGeometry args={[0.13, 12, 12]} /><meshBasicMaterial color={c} transparent opacity={0.4 - k * 0.07} />
         </mesh>
       ))}
@@ -277,7 +281,9 @@ function Rig() {
   return null;
 }
 
-export default function Stage3D({ s }: { s: StageState }) {
+export default function Stage3D({ s, onSelect }: { s: StageState; onSelect?: (spanId: string) => void }) {
+  const ids = s.servers.map((x) => x.id);
+  const pick = (ref?: string) => (ref && onSelect ? () => onSelect(ref) : undefined);
   const bubble = s.bubble;
   const tone = bubble?.tone === "warn" ? "#fbbf24" : bubble?.tone === "bad" ? "#fb7185" : bubble?.tone === "user" ? "#38bdf8" : "#34d399";
   return (
@@ -287,12 +293,13 @@ export default function Stage3D({ s }: { s: StageState }) {
         <directionalLight position={[3, 6, 6]} intensity={1.7} />
         <directionalLight position={[-5, 2, 3]} intensity={0.5} color="#a78bfa" />
         <Rig />
-        <group position={POS.bot}><Bot3D mood={s.mood} /></group>
-        <Brain on={!!s.pulse.brain} />
-        <Server a="fs" name="filesystem" tools={["read", "write", "list", "find"]} on={!!s.pulse.fs} />
-        <Server a="github" name="github" tools={["issues", "pr", "repo"]} on={!!s.pulse.github} />
-        <Human on={!!s.pulse.human} />
-        {[0, 1, 2, 3].map((i) => <PacketSlot key={i} p={s.packets[i]} />)}
+        <group position={[...POS.bot]} onClick={pick(s.refs.bot)}><Bot3D mood={s.mood} /></group>
+        <Brain on={!!s.pulse.brain} onClick={pick(s.refs.brain)} />
+        {s.servers.map((sv) => (
+          <Server key={sv.id} pos={posOf(sv.id, ids)} name={sv.name} tools={sv.tools.length ? sv.tools : ["tools"]} on={!!s.pulse[sv.id]} onClick={pick(s.refs.servers[sv.id])} />
+        ))}
+        <Human on={!!s.pulse.human} onClick={pick(s.refs.human)} />
+        {[0, 1, 2, 3].map((i) => <PacketSlot key={i} p={s.packets[i]} ids={ids} onSelect={onSelect} />)}
         <ContactShadows position={[-3.0, -2.3, 0]} opacity={0.5} scale={9} blur={2.4} far={4} color="#000" />
         {bubble && <Label3D text={bubble.text} position={[POS.bot[0], POS.bot[1] + 2.95, 0.6]} opts={{ border: tone, size: 26, weight: 500 }} />}
         {s.mood === "waiting" && <Label3D text="?" position={[POS.bot[0] + 1.7, POS.bot[1] + 1.7, 0.6]} opts={{ bg: null, border: null, color: "#fbbf24", size: 64, weight: 800 }} />}

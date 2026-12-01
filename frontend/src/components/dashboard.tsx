@@ -1,6 +1,5 @@
 "use client";
 
-import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useMemo, useState, useSyncExternalStore } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -11,20 +10,17 @@ import {
 } from "@/lib/admin-api";
 import { buildTrace } from "@/lib/trace";
 import { useRunStream } from "@/hooks/use-run-stream";
-import { TraceCanvas } from "@/components/trace-canvas";
+import { LiveStage } from "@/components/stage/live-stage";
 import { Inspector } from "@/components/inspector";
 import { EventTimeline } from "@/components/event-timeline";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 
-const HeroScene = dynamic(() => import("@/components/hero-scene"), { ssr: false });
-
 export function Dashboard() {
   const qc = useQueryClient();
   const [selected, setSelected] = useState<string | null>(null);
   const [span, setSpan] = useState<string | null>(null);
-  const [follow, setFollow] = useState(true);
   const [panel, setPanel] = useState<"inspector" | "timeline">("inspector");
   const [scope, setScope] = useState<"demo" | "private">("demo");
   // Server snapshot is false so SSR and the first client render agree (no hydration mismatch).
@@ -54,7 +50,6 @@ export function Dashboard() {
   const pick = (id: string | null) => {
     setSelected(id);
     setSpan(null);
-    setFollow(true);
     setPanel("inspector");
   };
   const onStarted = ({ run_id }: { run_id: string }) => {
@@ -77,9 +72,6 @@ export function Dashboard() {
   return (
     <div className="flex h-screen flex-col bg-zinc-950 text-zinc-100">
       <header className="relative overflow-hidden border-b border-zinc-800">
-        <div className="pointer-events-none absolute inset-y-0 left-[22%] w-48 opacity-70">
-          <HeroScene />
-        </div>
         <div className="relative flex items-center justify-between px-6 py-4">
           <div>
             <h1 className="text-xl font-semibold tracking-tight">AgentOS</h1>
@@ -151,7 +143,7 @@ export function Dashboard() {
         </aside>
 
         <main className="min-h-0 min-w-0 border-r border-zinc-800">
-          <TraceCanvas trace={trace} selected={span} onSelect={setSpan} follow={follow} onFollow={setFollow} />
+          <LiveStage key={`${scope}:${selected ?? "none"}`} events={events} live={live} onSelect={(id) => { setSpan(id); setPanel("inspector"); }} />
         </main>
 
         <section className="flex min-h-0 flex-col">
