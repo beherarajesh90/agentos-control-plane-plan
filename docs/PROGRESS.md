@@ -15,6 +15,8 @@ Open, self-hosted, vendor-neutral control plane for AI agent teams: live dashboa
 - LLM pricing is config-driven (unknown model = cost 0). Fill real prices before relying on cost budgets.
 
 ## Environment notes
+- Docker Desktop 29.9.2 installed and working (not on Git Bash PATH; use PowerShell or add to PATH). WSL2 Ubuntu 24.04 present.
+- Next.js 16.4.6 and @xyflow/react 13.0.3: APIs differ from older docs. Read `frontend/node_modules/next/dist/docs/` before Next code. xyflow v13 has no `colorMode` prop; dark styling comes from `.dark` on html.
 - Windows 11, Python 3.12.7, uv 0.12.3, Node 26.13.1, pnpm 10.33.2, git 2.45.
 - **Docker not installed.** Needed from phase 2 (Postgres/Redis local, sandboxes). Dev uses SQLite until then.
 - pytest basetemp set to `.pytest_tmp` (system temp dir gave PermissionError).
@@ -23,7 +25,7 @@ Open, self-hosted, vendor-neutral control plane for AI agent teams: live dashboa
 | Phase | State |
 |---|---|
 | 1 Foundation | Done (committed). Anthropic live smoke test pending (needs ANTHROPIC_API_KEY) |
-| 2 Visibility + cloud deploy | In progress: FastAPI + SSE done (14 tests pass). Remaining: Next.js dashboard (React Flow, 21st.dev, three.js), Dockerfile, CI/CD, cloud deploy |
+| 2 Visibility + cloud deploy | In progress: FastAPI + SSE done (14 tests pass). Dashboard v1 built (builds, lint, tsc clean; not yet browser-verified against live API). Remaining: browser verify, 21st.dev components, Dockerfile, CI/CD, cloud deploy |
 | 3-10 | Not started |
 
 ## Done so far (phase 1)
@@ -33,6 +35,9 @@ Open, self-hosted, vendor-neutral control plane for AI agent teams: live dashboa
 - `backend/tests/test_runtime.py`: 11 tests (events, causality, permissions, loop, budgets, cost, crash resume, rebuild, subscribe).
 
 - `backend/src/agentos/api/app.py`: POST /runs, GET /runs, GET /runs/{id}/events, GET /runs/{id}/stream (SSE), /health. `demo.py`: zero-cost DemoProvider + add tool. Store gained `list_runs`.
+
+- `frontend/`: Next.js 16 + Tailwind 4 + shadcn/ui; libs: motion, @xyflow/react, three + r3f + drei, recharts, cmdk, sonner, @tanstack/react-query, lenis, lucide-react. Components: dashboard, agent-graph (derived from events), event-timeline (motion), hero-scene (three.js, lazy), `use-run-stream` SSE hook.
+- UI libs to explore next: 21st.dev registry (via shadcn CLI), Magic UI, Aceternity UI, React Bits, Vercel AI Elements (verify existence), Tremor/visx for charts.
 
 ## Next
 1. Scaffold `frontend/` Next.js dashboard: live run list, event timeline, agent graph (React Flow), 21st.dev components, three.js hero.
