@@ -9,7 +9,11 @@ interface Stream {
   closed: boolean;
 }
 
-/** Streams a run's events over SSE: replays history, then live. Dedupes by seq. */
+/**
+ * Streams a run's events over SSE: replays history, then live. Dedupes by seq.
+ * EventSource reconnects on its own and sends Last-Event-ID, so the server resumes
+ * from the last seq we saw; we only give up when the browser reports CLOSED.
+ */
 export function useRunStream(runId: string | null) {
   const [stream, setStream] = useState<Stream | null>(null);
 
@@ -30,8 +34,7 @@ export function useRunStream(runId: string | null) {
     };
     EVENT_TYPES.forEach((t) => es.addEventListener(t, onEvent));
     es.onerror = () => {
-      update((s) => ({ ...s, closed: true }));
-      es.close();
+      if (es.readyState === EventSource.CLOSED) update((s) => ({ ...s, closed: true }));
     };
     return () => es.close();
   }, [runId]);

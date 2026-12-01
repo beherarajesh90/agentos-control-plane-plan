@@ -1,0 +1,20 @@
+
+> frontend@0.1.0 dev D:\portfolio\projects\agentos\frontend
+> next dev
+
+▲ Next.js 16.4.6 (Turbopack)
+- Local:         http://localhost:3000
+- Network:       http://169.254.83.107:3000
+✓ Ready in 1453ms
+✓ Running next.config.ts took 164ms
+- Cache Components enabled
+- Partial Prefetching enabled
+
+○ Compiling / ...
+ GET / 200 in 841ms (next.js: 282ms, application-code: 559ms)
+[browser] THREE.Clock: This module has been deprecated. Please use THREE.Timer instead.
+[browser] React Flow: It seems like you are hiding the attribution. Please only do this when you are subscribed to React Flow Pro: https://reactflow.dev/remove-attr
+You can ignore this warning if you are subscribed.
+✓ Compiled in 253ms
+✓ Compiled in 63ms
+✓ Compiled in 53ms

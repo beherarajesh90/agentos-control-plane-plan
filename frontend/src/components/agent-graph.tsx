@@ -1,11 +1,12 @@
 "use client";
 
 import "@xyflow/react/dist/style.css";
-import { Background, Controls, ReactFlow, type Edge, type Node } from "@xyflow/react";
+import { Background, Controls, Position, ReactFlow, type Edge, type Node } from "@xyflow/react";
 import { useMemo } from "react";
 import type { AgentEvent } from "@/lib/api";
 
 const base = "rounded-lg border px-3 py-2 text-xs font-medium shadow-lg";
+const ends = { sourcePosition: Position.Right, targetPosition: Position.Left };
 
 /** Derives the agent/LLM/tool graph from events. The log is the single source of truth. */
 function build(events: AgentEvent[], live: boolean) {
@@ -24,6 +25,7 @@ function build(events: AgentEvent[], live: boolean) {
     data: { label: `${agent} · ${status}` },
     style: { borderColor: color, boxShadow: `0 0 24px ${color}55`, background: "#18181b", color: "#fafafa" },
     className: base,
+    ...ends,
   });
   nodes.push({
     id: "llm",
@@ -31,6 +33,7 @@ function build(events: AgentEvent[], live: boolean) {
     data: { label: `LLM · ${events.filter((e) => e.type === "LLMCalled").length} calls` },
     style: { background: "#18181b", color: "#fafafa", borderColor: "#3f3f46" },
     className: base,
+    ...ends,
   });
   edges.push({ id: "agent-llm", source: "agent", target: "llm", animated: live });
 
@@ -44,6 +47,7 @@ function build(events: AgentEvent[], live: boolean) {
       data: { label: `${name} · ${n}×` },
       style: { background: "#18181b", color: "#67e8f9", borderColor: "#155e75" },
       className: base,
+      ...ends,
     });
     edges.push({ id: `agent-${name}`, source: "agent", target: `tool-${name}`, animated: live });
   });

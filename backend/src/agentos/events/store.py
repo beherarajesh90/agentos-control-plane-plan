@@ -12,7 +12,7 @@ from sqlalchemy import JSON, DateTime, Index, Integer, String, UniqueConstraint,
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
-from agentos.events.schema import Event, EventType
+from agentos.events.schema import TERMINAL_EVENTS, Event, EventType
 
 
 class Base(DeclarativeBase):
@@ -128,13 +128,24 @@ class EventStore:
                 {"run_id": r, "started_at": ts, "events": n} for r, ts, n in rows.all()
             ]
 
-    async def subscribe(self, run_id: str) -> AsyncIterator[Event]:
-        """Replay existing events, then stream new ones (basis for the SSE endpoint)."""
+    async def unfinished_runs(self) -> list[str]:
+        """Runs whose latest event is not terminal (candidates for resume after a restart)."""
+        async with self._session() as session:
+            terminal = select(EventRow.run_id).where(
+                EventRow.type.in_([t.value for t in TERMINAL_EVENTS])
+            )
+            rows = await session.scalars(
+                select(EventRow.run_id).where(EventRow.run_id.not_in(terminal)).distinct()
+            )
+            return list(rows)
+
+    async def subscribe(self, run_id: str, after_seq: int = 0) -> AsyncIterator[Event]:
+        """Replay events after `after_seq`, then stream new ones (basis for the SSE endpoint)."""
         queue: asyncio.Queue[Event] = asyncio.Queue()
         self._subs[run_id].add(queue)
         try:
-            seen = 0
-            for event in await self.read(run_id):
+            seen = after_seq
+            for event in await self.read(run_id, after_seq):
                 seen = event.seq
                 yield event
             while True:

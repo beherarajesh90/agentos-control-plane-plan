@@ -3,19 +3,10 @@ import asyncio
 import pytest
 
 from agentos.events.schema import EventType
-from agentos.events.store import EventStore
 from agentos.llm.base import LLMResponse, Pricing, ToolCall, Usage
 from agentos.llm.providers import ScriptedProvider
 from agentos.runtime.runner import AgentConfig, AgentRunner, rebuild
 from agentos.runtime.tools import Tool, ToolRegistry
-
-
-@pytest.fixture
-async def store(tmp_path):
-    s = EventStore(f"sqlite+aiosqlite:///{tmp_path / 'events.db'}")
-    await s.init()
-    yield s
-    await s.close()
 
 
 def cfg(**kw):

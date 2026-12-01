@@ -25,7 +25,7 @@ Open, self-hosted, vendor-neutral control plane for AI agent teams: live dashboa
 | Phase | State |
 |---|---|
 | 1 Foundation | Done (committed). Anthropic live smoke test pending (needs ANTHROPIC_API_KEY) |
-| 2 Visibility + cloud deploy | In progress: FastAPI + SSE done (14 tests pass). Dashboard v1 built (builds, lint, tsc clean; not yet browser-verified against live API). Remaining: browser verify, 21st.dev components, Dockerfile, CI/CD, cloud deploy |
+| 2 Visibility + cloud deploy | In progress: FastAPI + SSE done (14 tests pass). Dashboard v1 verified in browser against live API (docs/dashboard-v1.png). Advisor blockers done: public-safety limits, SSE heartbeat/resume/404, startup resume sweep, Postgres test run (19 pass on SQLite and Postgres). Remaining: Dockerfile(s), CI/CD, host choice, first cloud deploy, 21st.dev/UI polish |
 | 3-10 | Not started |
 
 ## Done so far (phase 1)
@@ -38,6 +38,16 @@ Open, self-hosted, vendor-neutral control plane for AI agent teams: live dashboa
 
 - `frontend/`: Next.js 16 + Tailwind 4 + shadcn/ui; libs: motion, @xyflow/react, three + r3f + drei, recharts, cmdk, sonner, @tanstack/react-query, lenis, lucide-react. Components: dashboard, agent-graph (derived from events), event-timeline (motion), hero-scene (three.js, lazy), `use-run-stream` SSE hook.
 - UI libs to explore next: 21st.dev registry (via shadcn CLI), Magic UI, Aceternity UI, React Bits, Vercel AI Elements (verify existence), Tremor/visx for charts.
+
+## Design decisions log
+- Postgres in compose uses host port **5433** (a local Postgres already owns 5432). Run tests on it with `TEST_DATABASE_URL=postgresql+asyncpg://agentos:agentos@localhost:5433/agentos`. Docker CLI lives at `C:\Program Files\Docker\Dockeresourcesin` (add to PATH).
+- Public API safety (moved from phase 9 to phase 2): `POST /runs` takes only `goal` (max 500 chars); callers cannot supply agent config; demo agent only; per-client rate limit (10/min) and max concurrent runs (5), both env-configurable.
+- SSE: 15s heartbeat comment, `Last-Event-ID` resume, 404 for unknown runs; client relies on EventSource auto-reconnect.
+- Pub/sub is in-process. v1 keeps runs inside the API process. When API and workers split, use Postgres LISTEN/NOTIFY (no Redis needed for this).
+- Restart resume: startup sweep resumes unfinished runs; single instance only until leases exist.
+- **Deviation from plan:** `LLMCalled` stores a request summary, not the full request (messages derive from prior events). TODO: store hash of system prompt + tool specs and snapshot each distinct tool-spec set once, since MCP tool schemas will change.
+- TODO test: resumed tool call is counted twice by loop detection (signature already in history after rebuild). Add before phase 4.
+- `.gitattributes` forces LF (needed for Dockerfiles and shell entrypoints).
 
 ## Next
 1. Scaffold `frontend/` Next.js dashboard: live run list, event timeline, agent graph (React Flow), 21st.dev components, three.js hero.
