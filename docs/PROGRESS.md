@@ -75,3 +75,7 @@ Cloud deploy (Oracle VM, Terraform, CI/CD, domain) is postponed until later. Bui
 - Agent allowlists accept globs (`github__*`) via `ToolRegistry.resolve`. 27 tests pass.
 - TODO phase 3: API endpoints to add/list/remove servers, credential vault, platform-as-MCP-server, real servers (filesystem, GitHub), Connections page, prompt-injection filter on tool output, then advisor review.
 - Remote: https://github.com/beherarajesh90/agentos-control-plane-plan (user-created, was empty).
+- Done: admin API (`/admin/*`, Bearer `ADMIN_TOKEN`, disabled when unset) for MCP servers and secrets; Fernet vault (`VAULT_KEY` or `.vault.key`); configs persisted and reconnected on startup; secret refs `${secret:NAME}` resolved at connect time, never returned. Stdio MCP servers run subprocesses: admin-only by design.
+- Done: injection defense `governance/injection.py` (wrap tool output as untrusted data, heuristic flags on ToolResult events, raw content kept for audit). Model sees wrapped text. 42 tests pass.
+- Fixed: lifespan teardown now awaits cancelled run tasks before closing the engine (full suite hung without it).
+- Remaining phase 3: real filesystem server smoke test, Connections page in dashboard, platform-as-MCP-server, HTTP MCP with auth headers (use `create_mcp_http_client(headers=...)` + `streamable_http_client`), advisor review.

@@ -10,12 +10,13 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import secrets
 import time
 import uuid
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from starlette.responses import StreamingResponse
@@ -23,7 +24,10 @@ from starlette.responses import StreamingResponse
 from agentos.demo import DEMO_AGENT, DemoProvider, demo_tools
 from agentos.events.schema import TERMINAL_EVENTS
 from agentos.events.store import EventStore
+from agentos.mcp.manager import McpManager
+from agentos.mcp.vault import McpServerConfigs, McpServerRow, Vault, build_target
 from agentos.runtime.runner import AgentRunner
+from agentos.runtime.tools import ToolRegistry
 
 HEARTBEAT_SECONDS = 15
 MAX_CONCURRENT_RUNS = int(os.environ.get("MAX_CONCURRENT_RUNS", "5"))
@@ -34,10 +38,42 @@ class StartRun(BaseModel):
     goal: str = Field(min_length=1, max_length=500)
 
 
+class McpServerIn(BaseModel):
+    name: str = Field(pattern=r"^[a-zA-Z0-9-]{1,24}$")
+    transport: str = Field(pattern=r"^(stdio|http)$")
+    command: str | None = Field(default=None, max_length=512)
+    args: list[str] = Field(default_factory=list, max_length=32)
+    url: str | None = Field(default=None, max_length=1024)
+    env: dict[str, str] = Field(default_factory=dict)  # values may use ${secret:NAME}
+
+
+class SecretIn(BaseModel):
+    value: str = Field(min_length=1, max_length=8192)
+
+
 def create_app(store: EventStore | None = None) -> FastAPI:
     store = store or EventStore(os.environ.get("DATABASE_URL", "sqlite+aiosqlite:///agentos.db"))
     tasks: dict[str, asyncio.Task] = {}
     starts: dict[str, deque[float]] = defaultdict(deque)
+    registry = ToolRegistry()  # admin-connected MCP tools; demo runs can never reach them
+    mcp = McpManager(registry)
+    vault: Vault | None = None
+    configs = McpServerConfigs(store)
+
+    def admin(authorization: str | None = Header(default=None)) -> None:
+        """Admin endpoints can launch subprocesses and store secrets: disabled without a token."""
+        token = os.environ.get("ADMIN_TOKEN")
+        if not token:
+            raise HTTPException(403, "admin API disabled (set ADMIN_TOKEN)")
+        supplied = (authorization or "").removeprefix("Bearer ")
+        if not secrets.compare_digest(supplied.encode(), token.encode()):
+            raise HTTPException(401, "invalid admin token")
+
+    def get_vault() -> Vault:
+        nonlocal vault
+        if vault is None:
+            vault = Vault(store)
+        return vault
 
     def runner() -> AgentRunner:
         # Demo provider until real providers are configured per agent (phase 3+).
@@ -53,12 +89,22 @@ def create_app(store: EventStore | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         await store.init()
+        if os.environ.get("ADMIN_TOKEN"):
+            for row in await configs.all():  # reconnect saved MCP servers
+                try:
+                    await mcp.add_server(row.name, await build_target(row, get_vault()))
+                except Exception:  # one bad server must not stop the API
+                    pass
         # Resume runs interrupted by a restart. Single-instance only until leases exist.
         for run_id in await store.unfinished_runs():
             launch(run_id)
         yield
-        for task in list(tasks.values()):
+        running = list(tasks.values())
+        for task in running:
             task.cancel()
+        # Wait for cancellation so no task still holds a DB connection when the engine closes.
+        await asyncio.gather(*running, return_exceptions=True)
+        await mcp.aclose()
         await store.close()
 
     app = FastAPI(title="AgentOS", lifespan=lifespan)
@@ -68,6 +114,47 @@ def create_app(store: EventStore | None = None) -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    @app.put("/admin/secrets/{name}", status_code=204, dependencies=[Depends(admin)])
+    async def put_secret(name: str, body: SecretIn) -> None:
+        if not name.replace("_", "").isalnum() or len(name) > 64:
+            raise HTTPException(422, "invalid secret name")
+        await get_vault().set(name, body.value)
+
+    @app.get("/admin/secrets", dependencies=[Depends(admin)])
+    async def list_secrets() -> list[str]:
+        return await get_vault().names()  # names only, never values
+
+    @app.delete("/admin/secrets/{name}", status_code=204, dependencies=[Depends(admin)])
+    async def delete_secret(name: str) -> None:
+        await get_vault().delete(name)
+
+    @app.post("/admin/mcp/servers", status_code=201, dependencies=[Depends(admin)])
+    async def add_mcp_server(body: McpServerIn) -> dict:
+        if body.transport == "stdio" and not body.command:
+            raise HTTPException(422, "stdio server needs a command")
+        if body.transport == "http" and not body.url:
+            raise HTTPException(422, "http server needs a url")
+        row = McpServerRow(**body.model_dump())
+        try:
+            tools = await mcp.add_server(body.name, await build_target(row, get_vault()))
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(502, f"could not connect: {type(exc).__name__}") from exc
+        await configs.save(row)
+        return {"name": body.name, "tools": tools}
+
+    @app.get("/admin/mcp/servers", dependencies=[Depends(admin)])
+    async def list_mcp_servers() -> dict[str, list[str]]:
+        return mcp.servers
+
+    @app.delete("/admin/mcp/servers/{name}", status_code=204, dependencies=[Depends(admin)])
+    async def remove_mcp_server(name: str) -> None:
+        if name not in mcp.servers:
+            raise HTTPException(404, "server not connected")
+        await mcp.remove_server(name)
+        await configs.delete(name)
 
     @app.get("/health")
     async def health() -> dict[str, str]:

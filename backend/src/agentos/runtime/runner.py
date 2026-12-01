@@ -29,6 +29,7 @@ from agentos.llm.base import (
     ToolResultBlock,
     cost_usd,
 )
+from agentos.governance.injection import scan, wrap
 from agentos.runtime.tools import ToolRegistry
 
 
@@ -105,7 +106,9 @@ def rebuild(events: list[Event]) -> RunState:
         elif e.type is EventType.TOOL_RESULT:
             state.results[e.payload["tool_call_id"]] = ToolResultBlock(
                 tool_call_id=e.payload["tool_call_id"],
-                content=e.payload["content"],
+                content=wrap(
+                    e.payload.get("name", "tool"), e.payload["content"], e.payload.get("flags", [])
+                ),
                 is_error=e.payload.get("is_error", False),
             )
         if e.type in TERMINAL_EVENTS:
@@ -183,15 +186,22 @@ class AgentRunner:
                 state.called_ids.add(call.id)
                 state.call_signatures.append(sig)
             content, is_error = await self._invoke(cfg, call)
+            flags = scan(content)  # untrusted tool output: flag, then wrap before the model sees it
             await self._emit(
                 run_id,
                 state,
                 EventType.TOOL_RESULT,
-                {"tool_call_id": call.id, "content": content, "is_error": is_error},
+                {
+                    "tool_call_id": call.id,
+                    "name": call.name,
+                    "content": content,
+                    "is_error": is_error,
+                    "flags": flags,
+                },
                 parent_id=called.event_id if called else state.last_llm_event_id,
             )
             state.results[call.id] = ToolResultBlock(
-                tool_call_id=call.id, content=content, is_error=is_error
+                tool_call_id=call.id, content=wrap(call.name, content, flags), is_error=is_error
             )
         if state.pending_calls:
             turn = state.messages[-1].tool_calls

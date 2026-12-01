@@ -13,6 +13,7 @@ dependencies = [
   "uvicorn>=0.30",
   "httpx>=0.29.0",
   "mcp>=2.3.0",
+  "cryptography>=50.0.2",
 ]
 
 [dependency-groups]

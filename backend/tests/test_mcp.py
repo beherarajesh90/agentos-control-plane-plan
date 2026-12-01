@@ -67,7 +67,7 @@ async def test_agent_uses_mcp_tool_via_allowlist(mgr, store):
     cfg = AgentConfig(name="a", instructions="", model="m", tools=["calc__add"])
     state = await AgentRunner(store, provider, mgr.registry).run("r1", "go", cfg)
     assert not state.failed
-    assert provider.requests[-1].messages[-1].tool_results[0].content == "5"
+    assert "5" in provider.requests[-1].messages[-1].tool_results[0].content
     assert [t.name for t in provider.requests[0].tools] == ["calc__add"]  # only granted tool visible
 
 
