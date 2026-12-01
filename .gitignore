@@ -12,3 +12,4 @@ node_modules/
 *.err
 .playwright-mcp/
 .vault.key
+t.out
