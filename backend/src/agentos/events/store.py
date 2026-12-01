@@ -111,6 +111,23 @@ class EventStore:
             )
             return [row.to_event() for row in rows]
 
+    async def list_runs(self, tenant_id: str = "default", limit: int = 50) -> list[dict[str, Any]]:
+        async with self._session() as session:
+            rows = await session.execute(
+                select(
+                    EventRow.run_id,
+                    func.min(EventRow.ts),
+                    func.max(EventRow.seq),
+                )
+                .where(EventRow.tenant_id == tenant_id)
+                .group_by(EventRow.run_id)
+                .order_by(func.min(EventRow.ts).desc())
+                .limit(limit)
+            )
+            return [
+                {"run_id": r, "started_at": ts, "events": n} for r, ts, n in rows.all()
+            ]
+
     async def subscribe(self, run_id: str) -> AsyncIterator[Event]:
         """Replay existing events, then stream new ones (basis for the SSE endpoint)."""
         queue: asyncio.Queue[Event] = asyncio.Queue()

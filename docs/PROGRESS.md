@@ -22,8 +22,8 @@ Open, self-hosted, vendor-neutral control plane for AI agent teams: live dashboa
 ## Status
 | Phase | State |
 |---|---|
-| 1 Foundation | In progress: event store, LLM interface, runner, tests done (11 pass). Remaining: example toy agents CLI, Anthropic smoke test, README |
-| 2 Visibility + cloud deploy | Not started (FastAPI + SSE, Next.js dashboard, deploy) |
+| 1 Foundation | Done (committed). Anthropic live smoke test pending (needs ANTHROPIC_API_KEY) |
+| 2 Visibility + cloud deploy | In progress: FastAPI + SSE done (14 tests pass). Remaining: Next.js dashboard (React Flow, 21st.dev, three.js), Dockerfile, CI/CD, cloud deploy |
 | 3-10 | Not started |
 
 ## Done so far (phase 1)
@@ -32,10 +32,12 @@ Open, self-hosted, vendor-neutral control plane for AI agent teams: live dashboa
 - `backend/src/agentos/runtime/{tools,runner}.py`: ToolRegistry, AgentRunner (budgets, loop detection, tool allowlist, crash-safe resume via `rebuild`).
 - `backend/tests/test_runtime.py`: 11 tests (events, causality, permissions, loop, budgets, cost, crash resume, rebuild, subscribe).
 
+- `backend/src/agentos/api/app.py`: POST /runs, GET /runs, GET /runs/{id}/events, GET /runs/{id}/stream (SSE), /health. `demo.py`: zero-cost DemoProvider + add tool. Store gained `list_runs`.
+
 ## Next
-1. Toy agents + CLI demo (`python -m agentos.demo`), Anthropic live smoke test (needs `ANTHROPIC_API_KEY`).
-2. Commit phase 1. Start phase 2: FastAPI app + SSE endpoint, Next.js dashboard scaffold with 21st.dev + three.js.
-3. Install Docker Desktop (user action) before Postgres/sandbox work.
+1. Scaffold `frontend/` Next.js dashboard: live run list, event timeline, agent graph (React Flow), 21st.dev components, three.js hero.
+2. Dockerfile for API, GitHub Actions CI, deploy to cloud (decide host).
+3. Anthropic live smoke test once API key set. Install Docker Desktop (user action) before Postgres/sandbox work.
 
 ## Open questions
 - Hosting final choice (Fly.io vs AWS) at phase 2 kickoff.
